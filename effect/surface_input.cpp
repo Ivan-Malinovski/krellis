@@ -156,7 +156,8 @@ bool KrellisEffect::surfaceMotion(const PointerMotionEvent &event)
     if (!hit) {
         // An off-canvas neighbour may occupy real geometry under this output.
         auto *native = input()->findToplevel(event.position);
-        if (native && native->effectWindow() && owner(native->effectWindow())) {
+        if (native && native->effectWindow() && !native->effectWindow()->isFullScreen()
+            && owner(native->effectWindow())) {
             leaveSurface();
             return true;
         }

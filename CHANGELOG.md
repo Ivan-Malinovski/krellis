@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed pointer input being swallowed over fullscreen windows that Krellis was already tracking.
 - **`tools/healthcheck.sh`**: a read-only PASS/FAIL for the silent failure mode behind a Plasma upgrade — the effect stops loading while `kwinrc` still says it is enabled, so the desktop quietly loses tiling, its bar and its shortcuts. Reports whether Krellis is loaded, whether the running build is the newest installed one, whether it was built for the installed KWin, and whether `kwinrc` enables it, each with the fixing command. `--quiet` and `--notify` for autostart use.
 - **Installer fixes.** `--pacman-hook=rebuild` installed through `pkexec`/`sudo` used to record `root` and root's sanitised `PATH`, so the hook would have rebuilt as root and missed user-installed `cmake`/`ninja`; it now records the invoking user and that user's login `PATH`. Installs also remove superseded `krellis*.so`/`trellis*.so` files, and `--check` gained `advisory:` lines for kwinrc entries whose plugin is missing or was built for another KWin (its exit code is unchanged).
 - The nested test harness refuses to run while a stray `kwin_wayland --virtual` owns `org.kde.KWin` on the session bus, which otherwise silently kills every global shortcut in the real session and makes logout do nothing.
