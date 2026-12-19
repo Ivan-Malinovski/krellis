@@ -63,6 +63,56 @@ private slots:
         t.step(560);
         QCOMPARE(t.apply("a", reverse), reverse);
     }
+    void playfulCurves()
+    {
+        using namespace PlayfulMotion;
+        QCOMPARE(pop(0), .92);
+        QCOMPARE(pop(.55), 1.02);
+        QCOMPARE(pop(1), 1.0);
+        QCOMPARE(compression(0), 1.0);
+        QCOMPARE(compression(.74), .982);
+        QCOMPARE(compression(1), 1.0);
+        QCOMPARE(glide(0), 0.0);
+        QCOMPARE(glide(1), 1.0);
+        LayoutTween tween;
+        const Rect target{100, 0, 100, 100};
+        tween.begin({{"a", {0, 0, 100, 100}}}, 0, ticks(layoutMs), launch);
+        double peak = 0;
+        for (int ms = 0; ms <= 240; ++ms) {
+            tween.step(ticks(ms));
+            const double x = tween.apply("a", target).x;
+            QVERIFY(std::abs(x - 100 * glide(ms / 240.0)) < 1e-8);
+            peak = std::max(peak, x);
+        }
+        QVERIFY(peak > 102 && peak < 103);
+        QVERIFY(!tween.active());
+        QCOMPARE(tween.apply("a", target), target);
+    }
+    void playfulInterrupted()
+    {
+        using namespace PlayfulMotion;
+        LayoutTween tween;
+        tween.begin({{"a", {0, 0, 100, 100}}}, 0, ticks(layoutMs), launch);
+        tween.step(ticks(39));
+        const Rect target{100, 0, 100, 100};
+        const Rect before = tween.apply("a", target);
+        tween.step(ticks(40));
+        const Rect captured = tween.apply("a", target);
+        tween.begin({{"a", captured}}, ticks(40), ticks(layoutMs), launch);
+        tween.step(ticks(41));
+        const Rect next = tween.apply("a", {-100, 0, 100, 100});
+        QVERIFY(next.x > captured.x);
+        QVERIFY(std::abs((next.x - captured.x) - (captured.x - before.x)) < .05);
+        RectSpring camera(testSpringFactory());
+        camera.target = {.2, .3, .7, .8};
+        camera.step(.016);
+        const auto position = camera.value, speed = camera.velocity;
+        camera.retune(testSpringFactory());
+        QCOMPARE(camera.value, position);
+        QCOMPARE(camera.velocity, speed);
+        camera.step(.016);
+        QVERIFY(camera.value.x > position.x);
+    }
     void shortAndInstantTweens()
     {
         LayoutTween t;

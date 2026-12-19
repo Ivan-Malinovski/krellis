@@ -21,6 +21,8 @@ struct BoundaryDragResult {
     BoundaryDrag drag;
 };
 
+NodePtr balanceBoundary(const NodePtr &root, const LayoutMetrics &metrics, const std::string &splitId, int index);
+
 BoundaryDragResult dragBoundary(const NodePtr &root, const LayoutMetrics &metrics, const std::string &splitId,
                                 int index);
 

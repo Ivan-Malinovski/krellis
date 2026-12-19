@@ -13,7 +13,7 @@ QJsonArray ids(const std::vector<std::string> &values) { QJsonArray a; for (cons
 QJsonValue node(const NodePtr &n) {
     if (!n) return QJsonValue::Null;
     QJsonObject o{{"id",str(n->id)}};
-    if (n->kind == Node::Kind::Panel) { o["kind"]="panel"; o["views"]=ids(n->views); }
+    if (n->kind == Node::Kind::Panel) { o["kind"]="panel"; o["views"]=ids(n->views); if (n->views.size()>1) o["selected"]=str(n->selected); }
     else if (n->kind == Node::Kind::Stage) { o["kind"]="stage"; o["child"]=node(n->child); }
     else {
         o["kind"]="split"; o["axis"]=n->axis == Axis::X ? "x" : "y"; if (n->nested) o["nested"]=true;
@@ -62,8 +62,11 @@ struct Reader {
         const auto kind=o["kind"].toString();
         if (kind=="panel") {
             const auto entries=list(o["views"]);
-            if (entries.size()!=1 || !views.insert(entries.front()).second) { valid=false; return nullptr; }
-            return makePanel(id,entries);
+            if (entries.empty()) { valid=false; return nullptr; }
+            for (const auto &entry : entries) if (!views.insert(entry).second) valid=false;
+            const auto selected = entries.size()>1 ? text(o["selected"]) : entries.front();
+            if (std::find(entries.begin(),entries.end(),selected)==entries.end()) valid=false;
+            return makePanel(id,entries,selected);
         }
         if (kind=="stage") return makeStage(id,tree(o["child"],depth+1));
         if (kind!="split" || !o["children"].isArray() || !o["weights"].isArray()) { valid=false; return nullptr; }
@@ -80,7 +83,7 @@ QByteArray encodeSession(const SessionSnapshot &session)
     QJsonArray canvases;
     for (const auto &canvas : session) {
         const auto &doc=canvas.document;
-        QJsonArray floats,hidden,windows,framings;
+        QJsonArray floats,hidden,windows,framings,tabs;
         for (const auto &f : doc.floating) floats.append(QJsonObject{{"panel",node(f.panel)},{"rect",rect(f.rect)},{"z",f.z},{"layer",int(f.layer)}});
         for (const auto &h : doc.hidden) {
             const auto &r=h.restore;
@@ -88,8 +91,9 @@ QByteArray encodeSession(const SessionSnapshot &session)
                 {"layer",int(r.layer)},{"beside",str(r.beside)},{"edge",int(r.edge)},{"share",r.share},{"panel",str(r.panel)}}}});
         }
         for (const auto &[panel,key] : canvas.windows) windows.append(QJsonObject{{"panel",str(panel)},{"app",str(key.app)},{"role",str(key.role)}});
-        for (const auto &f : doc.navigation.framings) framings.append(QJsonObject{{"id",str(f.id)},{"name",str(f.name)},{"frame",ids(f.frame)}});
-        canvases.append(QJsonObject{{"output",str(canvas.output)},{"root",node(doc.root)},{"floating",floats},{"hidden",hidden},{"windows",windows},
+        for (const auto &[view,key] : canvas.tabs) tabs.append(QJsonObject{{"view",str(view)},{"app",str(key.app)},{"role",str(key.role)}});
+        for (const auto &f : doc.navigation.framings) framings.append(QJsonObject{{"id",str(f.id)},{"name",str(f.name)},{"frame",ids(f.frame)},{"color",f.color},{"partial",f.partial}});
+        canvases.append(QJsonObject{{"output",str(canvas.output)},{"root",node(doc.root)},{"floating",floats},{"hidden",hidden},{"windows",windows},{"tabs",tabs},
             {"navigation",QJsonObject{{"frame",ids(doc.navigation.frame)},{"framings",framings}}}});
     }
     return QJsonDocument(QJsonObject{{"schema",1},{"canvases",canvases}}).toJson(QJsonDocument::Indented);
@@ -136,13 +140,23 @@ std::optional<SessionSnapshot> decodeSession(const QByteArray &bytes, QString *e
             canvas.windows[panel]={r.text(w["app"],true),r.text(w["role"],true)};
         }
         if(canvas.windows.size()!=panels.size()) r.valid=false;
+        if (o.contains("tabs") && !o["tabs"].isArray()) r.valid=false;
+        std::set<std::string> extra;
+        for (const auto &p : allPanels(canvas.document))
+            extra.insert(p->views.begin()+1, p->views.end());
+        for (const auto &value : o["tabs"].toArray()) {
+            const auto w=value.toObject(); const auto view=r.text(w["view"]);
+            if (!extra.erase(view)) r.valid=false;
+            canvas.tabs[view]={r.text(w["app"],true),r.text(w["role"],true)};
+        }
+        if (!extra.empty()) r.valid=false;
         const auto navigation=o["navigation"].toObject();
         canvas.document.navigation.frame=r.list(navigation["frame"]);
-        if(!navigation["framings"].isArray() || navigation["framings"].toArray().size()>128) r.valid=false;
+        if(!navigation["framings"].isArray() || navigation["framings"].toArray().size()>MaxFramings) r.valid=false;
         std::set<std::string> framingIds;
         for(const auto &value : navigation["framings"].toArray()) {
             const auto f=value.toObject();const auto id=r.text(f["id"]); if(!framingIds.insert(id).second) r.valid=false;
-            canvas.document.navigation.framings.push_back({id,r.text(f["name"],false,80),r.list(f["frame"])});
+            canvas.document.navigation.framings.push_back({id,r.text(f["name"],false,80),r.list(f["frame"]),f.contains("color")?r.integer(f["color"],0,7):0,f["partial"].toBool()});
         }
         if(!r.valid) return fail("Invalid session structure");
         for(const auto &p : allPanels(canvas.document)) for(const auto &v : p->views) canvas.document.views[v]={"native",{}, {}};

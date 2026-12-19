@@ -25,6 +25,7 @@ struct Settings
     bool map = true;              // the minimap is available (it tucks itself away at the screen edge)
     bool mapPinned = false;       // the minimap stays out instead of sliding off the edge
     bool glide = false;           // our own animations; off = windows jump to their final rects
+    QString motionPreset = QStringLiteral("playful");
     QString animationProfile = QStringLiteral("trellis"); // trellis | hyprland (window presentation, no resize glides)
     QString windowAnimation = QStringLiteral("popin");    // Hyprland open/close style: popin | slide | gnomed
     bool scratchpad = false;      // the scratch layer (Meta+G) and its minimap footer; off until asked for

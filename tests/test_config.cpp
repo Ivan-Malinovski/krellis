@@ -32,6 +32,22 @@ private Q_SLOTS:
         QVERIFY(QFile::exists(home.path() + "/state/krellis/session.json"));
         QVERIFY(!QFile::exists(home.path() + "/state/krellis/boot.json"));     // old crash strikes stay behind
     }
+    void playfulDefaultAndLegacyMotion()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath("krellisrc");
+        QCOMPARE(Settings{}.motionPreset, QStringLiteral("playful"));
+        QCOMPARE(load(file).motionPreset, QStringLiteral("playful"));
+        QVERIFY(saveValue("map", false, file));
+        QCOMPARE(load(file).motionPreset, QStringLiteral("playful"));
+        QVERIFY(saveValue("glide", false, file));
+        QCOMPARE(load(file).motionPreset, QStringLiteral("custom"));
+        QVERIFY(save(Settings{}, file));
+        QCOMPARE(load(file).motionPreset, QStringLiteral("playful"));
+        QVERIFY(saveValue("motionPreset", QStringLiteral("custom"), file));
+        QCOMPARE(load(file).motionPreset, QStringLiteral("custom"));
+    }
     void settingsRoundTrip()
     {
         QTemporaryDir dir;

@@ -694,17 +694,46 @@ void Navigator::restore(const Navigation &nav)
 
 std::optional<Framing> Navigator::saveFraming(const std::string &name)
 {
+    if (m_framings.size() >= MaxFramings) return std::nullopt;
     auto begin = name.find_first_not_of(" \t\n");
     if (begin == std::string::npos)
         return std::nullopt;
     auto end = name.find_last_not_of(" \t\n");
     Framing f;
-    f.id = uid("framing");
+    do { f.id = uid("framing"); } while (std::any_of(m_framings.begin(), m_framings.end(), [&](const auto &other) { return f.id == other.id; }));
     f.name = name.substr(begin, end - begin + 1);
     f.frame = overviewing() ? leafIds(m_host.doc().root) : m_framedLeaves;
     m_framings.push_back(f);
     m_host.changed();
     return f;
+}
+
+bool Navigator::editFraming(const std::string &id, const std::string &name, bool update, bool tint)
+{
+    for (auto &f : m_framings) if (f.id == id) {
+        if (!name.empty()) f.name = name;
+        if (update) {
+            f.frame = overviewing() ? leafIds(m_host.doc().root) : m_framedLeaves;
+            f.partial = false;
+        }
+        if (tint) f.color = (f.color + 1) % 8;
+        m_host.changed();
+        return true;
+    }
+    return false;
+}
+
+bool Navigator::moveFraming(const std::string &id, const std::string &to)
+{
+    auto index = [&](const std::string &key) {
+        return std::find_if(m_framings.begin(), m_framings.end(), [&](const auto &f) { return f.id == key; });
+    };
+    const auto from = index(id), dest = index(to);
+    if (from == dest || from == m_framings.end() || dest == m_framings.end()) return false;
+    if (from < dest) std::rotate(from, from + 1, dest + 1);
+    else std::rotate(dest, from, from + 1);
+    m_host.changed();
+    return true;
 }
 
 void Navigator::goFraming(const std::string &id)

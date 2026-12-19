@@ -92,10 +92,13 @@ struct ViewRecord {
     std::map<std::string, std::string> params;
 };
 
+inline constexpr int MaxFramings = 128;
 struct Framing {
     std::string id;
     std::string name;
     std::vector<std::string> frame;
+    int color = 0;
+    bool partial = false;
 };
 
 struct Navigation {

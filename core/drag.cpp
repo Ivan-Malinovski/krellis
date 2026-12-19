@@ -85,6 +85,7 @@ bool DropTarget::operator==(const DropTarget &o) const
     if (kind != o.kind)
         return false;
     switch (kind) {
+    case Kind::Swap:
     case Kind::Tab:
         return panel == o.panel && index == o.index;
     case Kind::Stage:
@@ -251,6 +252,28 @@ void DragSession::retarget()
     const bool floatMove = overlayMove || stageMove;
     std::optional<DropTarget> next;
     const RectMap &last = m_host.lastRects();
+
+    // A swap always targets the original slots, even following a collapsed dock preview.
+    if (m_swap && !m_forceFloat && m_inDoc && !m_fromFloat && !m_tabRollback) {
+        const auto metrics = m_host.layoutMetrics();
+        const auto original = layoutRects(m_origin.root, &metrics);
+        const auto originStage = findStage(m_origin.root);
+        auto region = [&](const std::string &id) {
+            return originStage && findNode(originStage->child, id) ? Region::Stage : Region::Side;
+        };
+        for (const auto &[id, entry] : original) {
+            if (!within || entry.node->kind != Node::Kind::Panel || id == m_lifted->id || entry.node->vacant
+                || !inside(point, entry.rect) || !m_host.collapsedGroupOf(id).empty()) continue;
+            if (m_host.allowed(m_lifted->views, region(id)) && m_host.allowed(entry.node->views, region(m_lifted->id))) {
+                DropTarget target;
+                target.kind = DropTarget::Kind::Swap;
+                target.panel = id;
+                next = target;
+            }
+            break;
+        }
+        return settle(next, m_now);
+    }
 
     // Overlay floats are on top of everything; their centres take tabs. A mode that decides the drop skips this, and so does a host without tabs.
     if (within && m_floatFirst == m_forceFloat && m_host.tabsAllowed()) {
@@ -676,7 +699,7 @@ void DragSession::apply(const std::optional<DropTarget> &next, double nowMs)
     const bool hasParent = originEntry && !originEntry->parent.empty();
     // Float-first leaves a hole where the window was instead of reflowing the neighbours, for a float or a vacancy fill.
     const bool leavesHole = next && leavesVacancy(*next);
-    if (next && m_inDoc && !m_fromFloat && !m_collapsed && hasParent && !leavesHole) {
+    if (next && m_inDoc && !m_fromFloat && !m_collapsed && hasParent && !leavesHole && next->kind != DropTarget::Kind::Swap) {
         // Latch removal on the first target; leaving it never reopens the source.
         m_collapsed = true;
         m_pdoc = removePanel(m_pdoc, m_lifted->id, true);
@@ -690,7 +713,15 @@ void DragSession::apply(const std::optional<DropTarget> &next, double nowMs)
             previous[DROP_SLOT] = m_host.panelScreen(world);
     };
     using K = DropTarget::Kind;
-    if (next && next->kind == K::Tab) {
+    if (next && next->kind == K::Swap) {
+        m_layoutTargets = m_base;
+        for (const auto &[id, e] : originEntries) m_layoutTargets[id] = e.rect;
+        const Rect destination = originEntries.at(next->panel).rect;
+        m_layoutTargets[next->panel] = originEntry->rect;
+        m_layoutTargets[DROP_SLOT] = destination;
+        setSlotFrom(destination);
+        m_dropLabel = "Swap";
+    } else if (next && next->kind == K::Tab) {
         std::optional<Rect> world;
         if (const Entry *e = m_dropBase.find(next->panel))
             world = e->rect;
@@ -995,7 +1026,15 @@ DragOutcome DragSession::end(bool commit, double nowMs)
     LayoutDocument next;
     const FloatingLayer layer = m_host.floatingLayer().value_or(FloatingLayer::Overlay);
     using K = DropTarget::Kind;
-    if (target->kind == K::Tab && isVacant(findNode(without.root, target->panel))) {
+    if (target->kind == K::Swap) {
+        next = base;
+        const auto other = findNode(base.root, target->panel);
+        const auto source = findNode(base.root, m_lifted->id);
+        if (!other || !source) { out.next = base; return out; }
+        auto root = replaceNode(base.root, source->id, renameNode(source, source->id, DROP_SLOT));
+        root = replaceNode(root, other->id, source);
+        next.root = replaceNode(root, DROP_SLOT, other);
+    } else if (target->kind == K::Tab && isVacant(findNode(without.root, target->panel))) {
         next = fillVacancy(without, target->panel, m_lifted);
     } else if (target->kind == K::Tab) {
         next = insertPanel(without, m_lifted, DockTarget::intoPanel(target->panel, target->index));

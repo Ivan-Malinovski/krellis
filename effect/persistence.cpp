@@ -68,25 +68,28 @@ bool KrellisEffect::saveSession()
     markSessionInteraction();
     return writeSession();
 }
-bool KrellisEffect::writeSession()
+bool KrellisEffect::writeSession(const QString &destination)
 {
     if (!m_sessionError.isEmpty()) return false; // Preserve unreadable/corrupt state for inspection.
-    for (const auto &canvas : m_canvases) if (canvas->m_resize) return false; // Never save a resize preview.
+    for (const auto &canvas : m_canvases) if (canvas->m_resize || canvas->m_session) return false; // Never save a preview.
     SessionSnapshot snapshot;
     size_t windows = 0;
     for (const auto &canvas : m_canvases) {
         if (!canvas->m_output) continue;
         SavedCanvas saved;
         saved.output = outputKey(canvas->m_output).toStdString();
-        // Tabs are not saved: each window comes back in a tile of its own (the format has one view per panel).
-        saved.document = untabAll(canvas->m_doc);
+        saved.document = canvas->m_doc;
+        // Vacancies are transient drop targets, not windows.
+        for (const auto &panel : panelsOf(canvas->m_doc.root))
+            if (panel->vacant) saved.document = removePanel(std::move(saved.document), panel->id);
         saved.document.navigation = canvas->m_nav.serialize();
         for (const auto *list : {&canvas->m_windows, &canvas->m_stowed})
         for (const auto &t : *list) {
             if (!t.window->window()) continue;
             const NodePtr panel = panelOfView(saved.document, t.view);
             if (!panel) continue;
-            saved.windows[panel->id] = {KrellisCanvas::appId(t.window).toStdString(), t.window->window()->windowRole().toStdString()};
+            auto &identity = panel->views.front() == t.view ? saved.windows[panel->id] : saved.tabs[t.view];
+            identity = {KrellisCanvas::appId(t.window).toStdString(), t.window->window()->windowRole().toStdString()};
             ++windows;
         }
         snapshot.push_back(std::move(saved));
@@ -94,20 +97,47 @@ bool KrellisEffect::writeSession()
     // Logout often closes clients before effects are destroyed. Keep the last
     // nonempty snapshot rather than replacing it with that teardown sequence.
     if (!windows) return false;
+    const auto bytes = encodeSession(snapshot);
+    if (!decodeSession(bytes)) return false; // never replace good state with an unreadable snapshot
     if (!QDir().mkpath(QFileInfo(m_sessionFile).absolutePath())) return false;
-    QSaveFile file(m_sessionFile);
+    QSaveFile file(destination.isEmpty() ? m_sessionFile : destination);
     if (!file.open(QIODevice::WriteOnly)) return false;
     file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    const auto bytes = encodeSession(snapshot);
     return file.write(bytes) == bytes.size() && file.commit();
 }
+// Explicit snapshots use the same privacy, validation and identity rules as startup.
+// A slot is not the startup session: late launches must not reapply it.
+void KrellisEffect::layoutSlot(int slot, bool save)
+{
+    auto *canvas = current();
+    if (!canvas || m_restoring) return;
+    const QString path = krellis::config::stateFile(QStringLiteral("layout-%1.json").arg(slot));
+    if (save) {
+        canvas->toast(writeSession(path) ? QStringLiteral("Layout %1 saved").arg(slot)
+                                         : QStringLiteral("Could not save layout"));
+        return;
+    }
+    for (const auto &c : m_canvases) if (c->m_resize || c->m_session) return;
+    QFile file(path);
+    if (m_sessionError.isEmpty() && file.open(QIODevice::ReadOnly)) {
+        if (auto snapshot = decodeSession(file.read(2 * 1024 * 1024 + 1))) {
+            QScopedValueRollback<SessionSnapshot> startup(m_savedSession, std::move(*snapshot));
+            markSessionInteraction();
+            restoreSession();
+            canvas->toast(QStringLiteral("Layout %1: %2 windows matched").arg(slot).arg(m_sessionMatches));
+            return;
+        }
+    }
+    canvas->toast(QStringLiteral("Layout %1 unavailable").arg(slot));
+}
+
 void KrellisEffect::restoreSession()
 {
     for (const auto &canvas : m_canvases) if (canvas->m_resize) canvas->finishResize(false);
     m_restoreTimer->stop();
     if (m_savedSession.empty() || !m_sessionError.isEmpty()) { m_restoreComplete = true; return; }
     QScopedValueRollback<bool> restoring(m_restoring, true);
-    struct Slot { size_t canvas; std::string panel; };
+    struct Slot { size_t canvas; std::string panel, view; };
     std::vector<Slot> savedSlots;
     std::vector<WindowIdentity> previous, live;
     std::vector<EffectWindow *> windows;
@@ -115,9 +145,11 @@ void KrellisEffect::restoreSession()
     std::set<EffectWindow *> wasHidden;
     std::map<WindowIdentity, size_t> multiplicity;
     for (size_t i=0; i<m_savedSession.size(); ++i)
-        for (const auto &[panel, key] : m_savedSession[i].windows) {
-            savedSlots.push_back({i,panel}); previous.push_back(key); ++multiplicity[key];
-        }
+        for (const auto &p : allPanels(m_savedSession[i].document))
+            for (const auto &v : p->views) {
+                const auto &key = v == p->views.front() ? m_savedSession[i].windows.at(p->id) : m_savedSession[i].tabs.at(v);
+                savedSlots.push_back({i,p->id,v}); previous.push_back(key); ++multiplicity[key];
+            }
     // Count unmanaged singleton duplicates too; a hidden native window is
     // still an ambiguous identity and must not silently pick a saved slot.
     for (auto *window : effects->stackingOrder()) {
@@ -154,16 +186,38 @@ void KrellisEffect::restoreSession()
         if (!target->rulesFor(window).allows(placement)) continue;
         if (owner(window)!=target) transfer(window,target);
         const auto *tracked=target->trackedFor(window);
+        if (!tracked) tracked=target->stowedFor(window);
         if (!tracked) continue;
-        bindings[target][slot.panel]=makePanel(tracked->panel,{tracked->view},tracked->view);
+        bindings[target][slot.view]=makePanel(tracked->panel,{tracked->view},tracked->view);
         savedFor[target]=slot.canvas;
         matched.insert(window);
         ++m_sessionMatches; --m_pendingUnique;
     }
     for (auto &[canvas, replacement] : bindings) {
         auto remaining=canvas->m_doc;
-        for (const auto &t : canvas->m_windows) if (matched.contains(t.window)) remaining=removePanel(remaining,t.panel);
-        auto restored=rebindSession(m_savedSession[savedFor.at(canvas)].document,replacement);
+        for (const auto *list : {&canvas->m_windows, &canvas->m_stowed})
+            for (const auto &t : *list) if (matched.contains(t.window)) remaining=closeView(remaining,t.view);
+        const auto &doc=m_savedSession[savedFor.at(canvas)].document;
+        // Two saved slots can now be members of the same live tab group.
+        // Never reuse its ID twice, or steal it from an unmatched sibling.
+        std::set<std::string> used;
+        for (const auto &p : allPanels(remaining)) used.insert(p->id);
+        std::map<std::string, NodePtr> groups;
+        for (const auto &p : allPanels(doc)) {
+            std::vector<std::string> views;
+            std::string selected, panel;
+            for (const auto &old : p->views) {
+                auto it=replacement.find(old);
+                if (it==replacement.end()) continue;
+                views.push_back(it->second->views.front());
+                if (old==p->selected) selected=views.back();
+                if (panel.empty()) panel=it->second->id;
+            }
+            if (views.empty()) continue;
+            while (!used.insert(panel).second) panel = uid("panel");
+            groups[p->id] = makePanel(panel, views, selected.empty() ? views.front() : selected);
+        }
+        auto restored=rebindSession(doc,groups);
         const auto navigation=restored.navigation;
         canvas->m_doc=std::move(restored);
         canvas->clearHistory(); // the saved layout is the new starting point
@@ -172,7 +226,8 @@ void KrellisEffect::restoreSession()
         canvas->m_doc.hidden.insert(canvas->m_doc.hidden.end(),remaining.hidden.begin(),remaining.hidden.end());
         canvas->m_flights.clear();
         canvas->relayout(true);
-        for (const auto &t : canvas->m_windows) if (matched.contains(t.window)) {
+        const auto shown=canvas->m_windows;
+        for (const auto &t : shown) if (matched.contains(t.window)) {
             const bool hidden=locatePanel(canvas->m_doc,t.panel).where==PanelLocation::Where::Hidden;
             if (hidden) t.window->minimize(); else if (t.window->isMinimized()) t.window->unminimize();
         }

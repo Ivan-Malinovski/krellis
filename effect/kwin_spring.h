@@ -19,8 +19,8 @@ namespace krellis
 class KwinSpring final : public Spring1D
 {
 public:
-    explicit KwinSpring(double initial = 0)
-        : m_spring(Motion::stiffness, dampingRatio())
+    explicit KwinSpring(double initial = 0, double stiffness = Motion::stiffness, double ratio = dampingRatio())
+        : m_spring(stiffness, ratio)
     {
         m_spring.setEpsilon(Motion::epsilon);
         m_spring.setAnchor(initial);

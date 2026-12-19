@@ -328,7 +328,7 @@ void KrellisCanvas::updateTabStrips()
     for (const auto &s : m_strips) {
         QVariantList tabs;
         for (size_t i = 0; i < s.views.size(); ++i)
-            tabs << QVariantMap{{QStringLiteral("title"), QString::fromStdString(s.titles[i])}, {QStringLiteral("selected"), s.views[i] == s.selected}};
+            tabs << QVariantMap{{QStringLiteral("view"), QString::fromStdString(s.views[i])}, {QStringLiteral("title"), QString::fromStdString(s.titles[i])}, {QStringLiteral("selected"), s.views[i] == s.selected}};
         list << QVariantMap{{QStringLiteral("x"), s.rect.x - m_area.x()}, {QStringLiteral("y"), s.rect.y - m_area.y()}, {QStringLiteral("w"), s.rect.w},
                             {QStringLiteral("h"), s.rect.h}, {QStringLiteral("width"), s.tabW}, {QStringLiteral("tabs"), tabs}};
         signature += QStringLiteral("%1,%2,%3,%4,%5,%6;").arg(s.rect.x).arg(s.rect.y).arg(s.rect.w).arg(s.rect.h).arg(s.tabW).arg(QString::fromStdString(s.selected));
@@ -354,6 +354,7 @@ bool KrellisCanvas::tabButton(const PointerButtonEvent &e)
 {
     if (!m_tabsOn) return false;
     if (e.button == Qt::LeftButton && e.state == PointerButtonState::Released && m_tabPress) {
+        if (m_tabStrips) m_tabStrips->rootItem()->setProperty("pressed", QString());
         const TabPress press = *m_tabPress;
         m_tabPress.reset();
         if (m_session) endDrag(true);
@@ -371,6 +372,7 @@ bool KrellisCanvas::tabButton(const PointerButtonEvent &e)
         m_swallowMiddle = true; // the release is ours too
         return true;
     }
+    if (m_tabStrips) m_tabStrips->rootItem()->setProperty("pressed", QString::fromStdString(hit->view));
     // The bare part of a strip drags the tab on show, like a title bar.
     if (hit->view.empty()) {
         const NodePtr panel = findNode(m_doc.root, hit->panel);
@@ -383,6 +385,10 @@ bool KrellisCanvas::tabButton(const PointerButtonEvent &e)
 
 bool KrellisCanvas::tabMotion(QPointF p)
 {
+    if (m_tabStrips) {
+        const auto hit = tabAt(p);
+        m_tabStrips->rootItem()->setProperty("hovered", hit && !overUi(p) ? QString::fromStdString(hit->view) : QString());
+    }
     if (!m_tabPress) return false;
     if (!m_session && !m_tabPress->view.empty() && (p - m_tabPress->at).manhattanLength() > DragSession::Threshold) {
         const std::string view = m_tabPress->view;

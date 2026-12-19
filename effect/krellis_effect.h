@@ -122,10 +122,14 @@ public:
 
     // The quick-jump palette. The coordinator builds the candidates (it sees every output); this canvas shows them,
     // ranks them against what is typed and runs the chosen one's `go`.
+    static QString windowIcon(EffectWindow *window);
     struct PaletteItem {
         QString title, app, detail;
         bool view = false; // a saved view rather than a window
         std::function<void()> go;
+        bool command = false;
+        QString icon;
+        QStringList preview;
     };
     void openPalette(std::vector<PaletteItem> items);
     void closePalette();
@@ -288,7 +292,7 @@ private:
         double requestedMs = 0;          // when, on the canvas clock
         std::optional<TRect> lastDrawn;  // rect paintWindow last drew it at
         std::optional<TRect> motionTarget; // last presentation destination; unrelated to client configure acknowledgements
-        double crossedMs = -1;           // realMs() when the window arrived from another output; -1 if it never did
+        double crossedMs = -1;           // transfer start in realMs(); -1 once the cross-output fit has ended
     };
     // Hyprland profile: a resized client re-lays out its contents mid-flight, and its new buffer replaces the old one
     // in a single frame, both scaled into the same moving rect (the "blink"). The old presentation is snapshotted
@@ -398,13 +402,15 @@ private:
     TRect restRect(const std::string &panel, const TRect *world = nullptr) const;
     std::optional<TRect> visualRect(EffectWindow *window, double *opacity = nullptr) const;
     void frameChanged(EffectWindow *w, const RectF &old);
+    void finishCrossFit(Tracked &t);
     bool awaitingLanding(const Tracked &t) const;
     bool layoutAwaitingLanding() const;
     // tweened: request the sizes of the running layout tween instead of the final ones, so clients really
     // resize through the animation and their contents are never scaled.
     void applyRest(bool stepping = false, bool navigationOnly = false);
     void finishCameraResize();
-    void configureAnimations(bool hyprland, const QString &style);
+    void configureAnimations(bool hyprland, bool playful, const QString &style);
+    void startLayoutTween(const std::map<std::string, TRect> &from, double nowMs, bool landing = false);
     void syncWindowMotion(Tracked &tracked);
     void repaintCanvas();
     void repaintRegion(const Region &logicalRegion);
@@ -486,6 +492,12 @@ private:
     bool m_swallowMiddle = false; // a middle press flipped a seam: its release is ours too
     bool seamAt(QPointF pos, std::string *split, int *index, QPointF *snapped = nullptr, bool *sideBySide = nullptr) const;
     // Dragging a square on the minimap frames the tiles it touches.
+    bool m_mapPanning = false, m_exact = false;
+    TRect m_mapOrigin{};
+    QSizeF m_mapPanSize;
+    std::vector<std::string> m_exactPicks;
+    QVariantList m_exactRects;
+    std::string m_renameId;
     bool m_mapDragging = false;
     QPointF m_mapAnchor;
     QRectF m_mapBand;                       // in stage pixels
@@ -541,6 +553,7 @@ private:
     int m_simForceFloat = -1;
     krellis::config::SpawnTarget m_spawnTarget = krellis::config::SpawnTarget::Pointer; // where a new tiled window opens
     krellis::config::DwindleSide m_dwindleSide = krellis::config::DwindleSide::Cursor;   // dwindle: which half of the tile the new window takes
+    bool m_ownedFocus = false;
     std::string m_lastActivePanel; // the panel of the last tracked window to be activated (KWin activates a new window before windowAdded)
     double m_peekPx = 40; // gutter of neighbouring tiles left in view around a zoomed framing; 0 = off
     bool m_closeFocus = true;  // closing the focused window focuses its layout neighbour
@@ -554,10 +567,12 @@ private:
     std::map<EffectWindow *, Landing> m_landings;
     bool m_glide = false; // our own animations (camera spring, layout tween, appear/close/popup); off = windows jump straight to their final rects
     bool m_hyprland = false;
+    bool m_playful = false;
     QString m_windowAnimation = QStringLiteral("popin");
     bool m_shakeFloat = true;     // loaded from krellisrc; a shake of the dragged window floats it
     bool m_shakeLatched = false;  // this drag has been shaken: it floats like a Shift-drag until released
     krellis::ShakeDetector m_shake;
+    bool m_ctrlHeld = false;
     bool m_shiftHeld = false; // from the latest pointer event; Shift floats a dragged window
     bool floatModifierHeld() const;
     bool m_dragFromKWin = false;
@@ -593,11 +608,13 @@ private:
     int m_paletteSel = 0, m_paletteFirst = 0; // rank of the selected row and of the first visible one
     bool m_paletteOn = false, m_paletteDirty = false, m_paletteBusy = false;
     double m_paletteOpacity = 0, m_paletteWheel = 0;
-    static constexpr int PALETTE_ROWS = 8;
+    int paletteRows() const { return std::clamp((int(m_area.height()) - 107) / 50, 1, 8); }
     void updatePalette(double dt);
     void rankPalette();
     void paletteMove(int delta);
     void paletteGo(int rank);
+    QString sheetHit(QPointF p) const;
+    void searchCommands();
     bool paletteKey(const KeyboardKeyEvent &e);
     void ensurePaletteScene();
     // A pinned window keeps its slot in the layout. While the slot is mostly out of view the window is drawn live as a
@@ -785,7 +802,8 @@ private:
     void scheduleSave();
     void sessionWindowOpened();
     void markSessionInteraction();
-    bool writeSession();
+    bool writeSession(const QString &destination = {});
+    void layoutSlot(int slot, bool save);
     QString outputKey(LogicalOutput *output) const;
     krellis::SessionSnapshot m_savedSession;
     QTimer *m_saveTimer = nullptr, *m_restoreTimer = nullptr;
@@ -907,6 +925,7 @@ private:
     bool m_toastsOn = true, m_flyToOn = false; // loaded from krellisrc; mirrored into every canvas
     bool m_glide = false; // loaded from krellisrc ([General] glide, default off); mirrored into every canvas
     bool m_hyprland = false;
+    bool m_playful = false;
     QString m_windowAnimation = QStringLiteral("popin");
 };
 

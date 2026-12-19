@@ -226,7 +226,7 @@ void KrellisEffect::syncOutputs()
         canvas->setUrgentOn(m_urgentOn);
         canvas->setTabsOn(m_tabsOn);
         canvas->m_glide = m_glide;
-        canvas->configureAnimations(m_hyprland, m_windowAnimation);
+        canvas->configureAnimations(m_hyprland, m_playful, m_windowAnimation);
         canvas->m_landMs = m_landMs;
         canvas->m_iconBelow = m_iconBelow;
         canvas->m_loneWidth = m_loneWidth;
@@ -424,8 +424,23 @@ bool KrellisEffect::paintWindow(const RenderTarget &rt, const RenderViewport &vp
 
 bool KrellisEffect::handleButton(const PointerButtonEvent &e)
 {
+    if (m_chord.shown() && e.button == Qt::LeftButton && e.state == PointerButtonState::Pressed) {
+        for (auto &canvas : m_canvases) {
+            const auto id = canvas->sheetHit(e.position);
+            if (id.isEmpty()) continue;
+            hideHint();
+            m_swallowRelease = true;
+            leaveSurface();
+            if (id == QLatin1String("search")) {
+                togglePalette();
+                if (auto *open = paletteCanvas()) open->searchCommands();
+            } else if (auto *action = findChild<QAction *>(id, Qt::FindDirectChildrenOnly)) {
+                if (action->isEnabled()) action->trigger();
+            }
+            return true;
+        }
+    }
     if (m_whichKey && (m_chord.pending() || m_chord.shown())) hideHint();
-    if (e.state == PointerButtonState::Pressed) markSessionInteraction();
     if (auto *active = effects->activeWindow(); active && (active->isUserMove() || active->isUserResize())) {
         // A decoration press was delivered by us, so its release belongs to the
         // same painted window even when KWin's native hit is now elsewhere.
@@ -441,10 +456,11 @@ bool KrellisEffect::handleButton(const PointerButtonEvent &e)
     if (!canvas) return surfaceButton(e);
     const bool handled = canvas->handleButton(e);
     if (handled) {
+        if (e.state == PointerButtonState::Pressed) markSessionInteraction();
         leaveSurface();
         if (canvas->m_naming)
             for (const auto &other : m_canvases)
-                if (other.get() != canvas && other->m_naming) { other->m_naming = false; other->updateBar(); }
+                if (other.get() != canvas && other->m_naming) { other->m_renameId.clear(); other->m_naming = false; other->updateBar(); }
     }
     if (e.state == PointerButtonState::Released) m_pointerCanvas = nullptr;
     else if (handled) {
@@ -480,11 +496,18 @@ KrellisCanvas *KrellisEffect::paletteCanvas() const
     return nullptr;
 }
 
+static QString actionKeys(const QAction *action)
+{
+    QStringList names;
+    for (const auto &key : KGlobalAccel::self()->shortcut(action))
+        if (!key.isEmpty()) names << key.toString(QKeySequence::NativeText);
+    return names.join(QStringLiteral(" / "));
+}
+
 // Everything the palette can jump to, most recently used first, with the window you are in last so that opening the
 // palette and pressing Return goes back to the previous one. Saved views of every output follow the windows.
 void KrellisEffect::togglePalette()
 {
-    markSessionInteraction();
     if (auto *open = paletteCanvas()) {
         open->closePalette();
         return;
@@ -513,6 +536,8 @@ void KrellisEffect::togglePalette()
         QString app = KrellisCanvas::appId(w);
         app = app.mid(app.lastIndexOf(QLatin1Char('.')) + 1);
         KrellisCanvas::PaletteItem item{w->caption(), app, detail.join(QStringLiteral(" · ")), false, {}};
+        item.icon = KrellisCanvas::windowIcon(w);
+        if (home == canvas) item.preview << QString::fromStdString(panel);
         item.go = [this, w = QPointer<EffectWindow>(w), home = QPointer<KrellisCanvas>(home)] {
             if (!w || !home) return;
             markSessionInteraction();
@@ -535,6 +560,8 @@ void KrellisEffect::togglePalette()
     for (const auto &c : m_canvases)
         for (const auto &framing : c->m_nav.framings()) {
             KrellisCanvas::PaletteItem item{QString::fromStdString(framing.name), {}, several ? c->m_output->name() : QString(), true, {}};
+            if (c.get() == canvas)
+                for (const auto &panel : framing.frame) item.preview << QString::fromStdString(panel);
             item.go = [this, home = QPointer<KrellisCanvas>(c.get()), id = framing.id] {
                 if (!home) return;
                 markSessionInteraction();
@@ -544,6 +571,27 @@ void KrellisEffect::togglePalette()
             };
             items.push_back(std::move(item));
         }
+    for (auto *action : findChildren<QAction *>(Qt::FindDirectChildrenOnly)) {
+        if (!action->objectName().startsWith(QLatin1String("Krellis")) || !action->isEnabled()
+            || action->objectName() == QLatin1String("KrellisPalette")) continue;
+        KrellisCanvas::PaletteItem item;
+        item.title = action->text().section(QLatin1String(": "), -1);
+        item.command = true;
+        item.app = QStringLiteral("Command");
+        item.detail = actionKeys(action);
+        item.go = [a = QPointer<QAction>(action)] { if (a && a->isEnabled()) a->trigger(); };
+        items.push_back(std::move(item));
+    }
+    for (int slot = 1; slot <= 3; ++slot) {
+        for (bool save : {false, true}) {
+            KrellisCanvas::PaletteItem item;
+            item.command = true;
+            item.title = (save ? QStringLiteral("Save Layout %1") : QStringLiteral("Load Layout %1")).arg(slot);
+            item.detail = save ? QStringLiteral("Replace slot · all outputs") : QStringLiteral("Match open windows");
+            item.go = [this, slot, save] { layoutSlot(slot, save); };
+            items.push_back(std::move(item));
+        }
+    }
     canvas->openPalette(std::move(items));
 }
 // A pinned window's thumbnail is a button: a click reveals the tile it stands in for, and neither press nor release
@@ -575,7 +623,10 @@ bool KrellisEffect::pinButton(const PointerButtonEvent &e)
 }
 bool KrellisEffect::handleMotion(const PointerMotionEvent &e)
 {
-    for (const auto &canvas : m_canvases) canvas->m_shiftHeld = e.modifiers & Qt::ShiftModifier;
+    for (const auto &canvas : m_canvases) {
+        canvas->m_shiftHeld = e.modifiers & Qt::ShiftModifier;
+        canvas->m_ctrlHeld = e.modifiers & Qt::ControlModifier;
+    }
     if (auto *active = effects->activeWindow(); active && (active->isUserMove() || active->isUserResize())) {
         if (active->isUserResize())
             if (auto *canvas = owner(active)) canvas->resizeAt(active, e.position);
@@ -683,16 +734,20 @@ QVariantList KrellisEffect::helpGroups() const
     auto rowsOf = [this](const krellis::HelpRow *rows, int count) {
         QVariantList out;
         for (int i = 0; i < count; ++i) {
-            const auto *action = findChild<QAction *>(QString::fromLatin1(rows[i].id), Qt::FindDirectChildrenOnly);
-            if (!action) continue;
-            const auto keys = KGlobalAccel::self()->shortcut(action);
-            if (keys.isEmpty()) continue;
-            QString text = keys.first().toString(QKeySequence::NativeText);
-            if (rows[i].arrows) {
-                const qsizetype plus = text.lastIndexOf(QLatin1Char('+'));
-                text = (plus >= 0 ? text.left(plus + 1) : QString()) + QStringLiteral("Arrows");
+            const QString base = QString::fromLatin1(rows[i].id);
+            auto append = [&](const QString &id, const QString &label) {
+                auto *action = findChild<QAction *>(id, Qt::FindDirectChildrenOnly);
+                if (!action || !action->isEnabled()) return;
+                const auto keys = actionKeys(action);
+                if (keys.isEmpty()) return;
+                out << QVariantMap{{QStringLiteral("label"), label}, {QStringLiteral("keys"), keys}, {QStringLiteral("action"), id}};
+            };
+            const QString label = QString::fromLatin1(rows[i].label);
+            if (!rows[i].arrows) append(base, label);
+            else for (auto direction : {"Left", "Right", "Up", "Down"}) {
+                const auto suffix = QString::fromLatin1(direction);
+                append(base.chopped(4) + suffix, label + QLatin1Char(' ') + suffix.toLower());
             }
-            out << QVariantMap{{QStringLiteral("label"), QString::fromLatin1(rows[i].label)}, {QStringLiteral("keys"), text}};
         }
         return out;
     };
@@ -714,7 +769,9 @@ bool KrellisEffect::handleKey(const KeyboardKeyEvent &e)
         bool shift = e.modifiers.testFlag(Qt::ShiftModifier);
         if (e.key == Qt::Key_Shift) shift = e.state != KeyboardKeyState::Released;
         for (const auto &canvas : m_canvases) {
-            if (canvas->m_shiftHeld == shift) continue;
+            const bool ctrl = e.key == Qt::Key_Control ? e.state != KeyboardKeyState::Released : e.modifiers.testFlag(Qt::ControlModifier);
+            if (canvas->m_shiftHeld == shift && canvas->m_ctrlHeld == ctrl) continue;
+            canvas->m_ctrlHeld = ctrl;
             canvas->m_shiftHeld = shift;
             if (canvas->m_session) canvas->moveDrag(canvas->m_windowPointer);
         }
@@ -724,7 +781,6 @@ bool KrellisEffect::handleKey(const KeyboardKeyEvent &e)
             if (auto *canvas = owner(active); canvas && canvas->m_resize) canvas->m_resize->decision = false;
         return false; // Let KWin handle Escape, Return and keyboard resize steps.
     }
-    if (e.state == KeyboardKeyState::Pressed) markSessionInteraction();
     if (m_resizeMode) return handleResizeKey(e);
     KrellisCanvas *editing = nullptr;
     for (const auto &canvas : m_canvases) if (canvas->capturesKeys()) { editing = canvas.get(); break; }
@@ -1181,10 +1237,16 @@ void KrellisEffect::applySettings(const krellis::config::Settings &settings)
     m_peekPx = settings.peek;
     m_mapPinned = settings.mapPinned;
     m_showMap = settings.map;
-    m_hyprland = settings.animationProfile == QLatin1String("hyprland");
+    const auto &preset = settings.motionPreset;
+    const bool custom = preset == QLatin1String("custom");
+    const bool instant = preset == QLatin1String("instant");
+    m_playful = preset == QLatin1String("playful");
+    m_theme.setMotionScale(instant ? 0 : preset == QLatin1String("snappy") ? 0.58 :
+                           preset == QLatin1String("fluid") ? 0.83 : m_playful ? krellis::PlayfulMotion::clockScale : 1);
+    m_hyprland = custom && settings.animationProfile == QLatin1String("hyprland");
     m_windowAnimation = settings.windowAnimation;
-    m_glide = settings.glide && !m_hyprland; // the presentation profile never enables resize/camera glides
-    m_landMs = settings.landMs;
+    m_glide = custom ? settings.glide && !m_hyprland : !instant; // the presentation profile never enables resize/camera glides
+    m_landMs = instant ? 0 : settings.landMs;
     m_iconBelow = settings.iconBelow;
     m_loneWidth = settings.loneWidth;
     m_loneLongAxis = settings.loneLongAxis;
@@ -1195,7 +1257,7 @@ void KrellisEffect::applySettings(const krellis::config::Settings &settings)
     m_whichKey = settings.whichKey;
     m_chord.setDelay(settings.whichKeyDelayMs);
     if (!m_whichKey && m_chordTimer) hideHint();
-    m_flyToOn = settings.flyTo;
+    m_flyToOn = !instant && settings.flyTo;
     if (m_scratchpad && !settings.scratchpad) {
         // Switched off with the layer up or down: bring every scratch window back as an ordinary float and forget the marks.
         m_scratchBusy = true;
@@ -1225,7 +1287,7 @@ void KrellisEffect::applySettings(const krellis::config::Settings &settings)
         canvas->setUrgentOn(m_urgentOn);
         canvas->setTabsOn(m_tabsOn);
         canvas->m_glide = m_glide;
-        canvas->configureAnimations(m_hyprland, m_windowAnimation);
+        canvas->configureAnimations(m_hyprland, m_playful, m_windowAnimation);
         canvas->m_landMs = m_landMs;
         canvas->m_iconBelow = m_iconBelow;
         canvas->m_loneWidth = m_loneWidth;

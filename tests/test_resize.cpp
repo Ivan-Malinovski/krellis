@@ -65,6 +65,16 @@ class TestResize : public QObject
 {
     Q_OBJECT
 private slots:
+    void balanceOnlyNeighbours()
+    {
+        const auto root = row("r", {panel("a"), panel("b"), panel("c")}, {2,3,5});
+        const auto m = metrics();
+        QCOMPARE(bounds(balanceBoundary(root,m,"r",1),m,"r"), Px({0,200,600,1000}));
+        const auto constrained = metrics({{"c",450}});
+        QCOMPARE(bounds(balanceBoundary(root,constrained,"r",1),constrained,"r"), Px({0,200,550,1000}));
+        QCOMPARE(balanceBoundary(root,m,"r",2), root);
+    }
+
     void oneRow()
     {
         auto m = metrics();

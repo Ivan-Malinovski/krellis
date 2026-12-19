@@ -49,6 +49,25 @@ class TestNavigator : public QObject
 {
     Q_OBJECT
 private slots:
+    void manageSavedViewsAtLimit()
+    {
+        Host h;
+        h.document = three();
+        RectSpring cam(testSpringFactory());
+        Navigator nav(h, cam);
+        nav.sync();
+        const auto first = nav.saveFraming("first");
+        for (int i = 1; i < MaxFramings; ++i) QVERIFY(nav.saveFraming("next"));
+        QVERIFY(!nav.saveFraming("overflow"));
+        nav.focus("C");
+        QVERIFY(nav.editFraming(first->id, "updated", true, true));
+        QVERIFY(nav.moveFraming(first->id, nav.framings().back().id));
+        const auto saved = nav.serialize();
+        QCOMPARE(saved.framings.back().name, std::string("updated"));
+        QCOMPARE(saved.framings.back().frame, std::vector<std::string>{"C"});
+        QCOMPARE(saved.framings.back().color, 1);
+    }
+
 
     // --- fly-to ---
     static LayoutDocument eight()

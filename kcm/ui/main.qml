@@ -267,6 +267,20 @@ KCM.SimpleKCM {
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: i18n("Motion") }
 
             Setting {
+                Kirigami.FormData.label: i18n("Motion preset:")
+                QQC2.ComboBox {
+                    leftPadding: root.fieldPadding
+                    readonly property var presets: ["custom", "instant", "snappy", "fluid", "playful"]
+                    model: [i18n("Custom"), i18n("Instant"), i18n("Snappy"), i18n("Fluid"), i18n("Playful")]
+                    currentIndex: presets.indexOf(kcm.motionPreset)
+                    onActivated: kcm.motionPreset = presets[currentIndex]
+                }
+                Explanation {
+                    text: i18n("Presets coordinate window, camera and overlay motion. Choose Custom to use your individual animation settings below.")
+                }
+            }
+            Setting {
+                enabled: kcm.motionPreset === "custom"
                 Kirigami.FormData.label: i18n("Animation profile:")
                 QQC2.ComboBox {
                     leftPadding: root.fieldPadding
@@ -280,7 +294,7 @@ KCM.SimpleKCM {
             }
             Setting {
                 Kirigami.FormData.label: i18n("Window opening and closing:")
-                visible: kcm.animationProfile === "hyprland"
+                visible: kcm.motionPreset === "custom" && kcm.animationProfile === "hyprland"
                 QQC2.ComboBox {
                     leftPadding: root.fieldPadding
                     model: [i18n("Pop in (87%)"), i18n("Slide from the nearest edge"), i18n("Vertical collapse")]
@@ -292,7 +306,7 @@ KCM.SimpleKCM {
                 Kirigami.FormData.label: i18n("Animations:")
                 QQC2.CheckBox {
                     text: i18n("Smooth camera and layout changes")
-                    enabled: kcm.animationProfile !== "hyprland"
+                    enabled: kcm.motionPreset === "custom" && kcm.animationProfile !== "hyprland"
                     checked: kcm.glide
                     onToggled: kcm.glide = checked
                 }
@@ -307,7 +321,7 @@ KCM.SimpleKCM {
                     from: 0
                     to: 1000
                     stepSize: 25
-                    enabled: !kcm.glide && kcm.animationProfile !== "hyprland"
+                    enabled: kcm.motionPreset === "custom" && !kcm.glide && kcm.animationProfile !== "hyprland"
                     value: kcm.landMs
                     onValueModified: kcm.landMs = value
                     textFromValue: (v) => v === 0 ? i18n("Instant") : i18n("%1 ms", v)
@@ -321,7 +335,7 @@ KCM.SimpleKCM {
                 Kirigami.FormData.label: i18n("Long jumps:")
                 QQC2.CheckBox {
                     text: i18n("Zoom out and back in when focus jumps far")
-                    enabled: kcm.glide && kcm.animationProfile !== "hyprland"
+                    enabled: kcm.motionPreset === "custom" && kcm.glide && kcm.animationProfile !== "hyprland"
                     checked: kcm.flyTo
                     onToggled: kcm.flyTo = checked
                 }

@@ -5,6 +5,31 @@
 
 namespace krellis {
 
+double PlayfulMotion::glide(double t)
+{
+    const double u = 1 - t;
+    return t * t * (3 - 2 * t) + launch * t * u * u;
+}
+
+double PlayfulMotion::pop(double t)
+{
+    // Reach 102% just past halfway, then settle with zero speed at both ends of the return.
+    if (t <= .55) {
+        const double u = 1 - t / .55;
+        return 1.02 - .10 * u * u;
+    }
+    const double u = (1 - t) / .45;
+    return 1 + .02 * u * u * (3 - 2 * u);
+}
+
+double PlayfulMotion::compression(double t)
+{
+    if (t <= .48 || t >= 1) return 1;
+    const double u = (t - .48) / .52;
+    const double pulse = 4 * u * (1 - u);
+    return 1 - .018 * pulse * pulse;
+}
+
 double easeOutQuint(double t)
 {
     return 1 - std::pow(1 - std::min(1.0, std::max(0.0, t)), 5);
@@ -34,6 +59,12 @@ RectSpring::RectSpring(SpringFactory make, const Rect &initial)
 
 RectSpring::~RectSpring() = default;
 
+void RectSpring::retune(SpringFactory make)
+{
+    for (auto &axis : m_spring) axis.reset(make());
+    apply(value, velocity); // keep the current trajectory; step supplies the live anchors
+}
+
 bool RectSpring::moving() const
 {
     return !sameRectEps(value, target) || !sameRectEps(velocity, Rect{0, 0, 0, 0});
@@ -51,6 +82,12 @@ bool RectSpring::step(double dt)
         m_spring[i]->advance(dt);
         *v[i] = m_spring[i]->position();
         *vel[i] = m_spring[i]->velocity();
+        // An underdamped zoom can pass through zero on a very large change of scale.
+        if (i >= 2 && *t[i] > 0 && *v[i] < .85 * *t[i] && *vel[i] < 0) {
+            *v[i] = .85 * *t[i];
+            *vel[i] = 0;
+            m_spring[i]->reset(*v[i], 0);
+        }
         moving = moving || m_spring[i]->moving();
     }
     if (!moving) {
@@ -86,8 +123,9 @@ void RectSpring::apply(const Rect &rect, const Rect &speed)
     m_spring[3]->reset(rect.h, speed.h);
 }
 
-void LayoutTween::begin(std::map<std::string, Rect> f, double nowMs, double durationMs)
+void LayoutTween::begin(std::map<std::string, Rect> f, double nowMs, double durationMs, double launchSpeed)
 {
+    launch = launchSpeed;
     initialVelocity.clear();
     // Captures come from apply(): carry the actual velocity through an interrupted glide.
     for (const auto &[id, rect] : f) {
@@ -127,8 +165,8 @@ Rect LayoutTween::apply(const std::string &id, const Rect &target) const
     const Rect &a = it->second;
     const auto velocity = initialVelocity.find(id);
     const Rect v = velocity == initialVelocity.end()
-        ? Rect{3 * (target.x - a.x) / duration, 3 * (target.y - a.y) / duration,
-               3 * (target.w - a.w) / duration, 3 * (target.h - a.h) / duration}
+        ? Rect{launch * (target.x - a.x) / duration, launch * (target.y - a.y) / duration,
+               launch * (target.w - a.w) / duration, launch * (target.h - a.h) / duration}
         : velocity->second;
     const double t = progress, u = 1 - t;
     const double h = t * t * (3 - 2 * t), tangent = t * u * u;

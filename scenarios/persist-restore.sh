@@ -7,6 +7,7 @@ unset DISPLAY
 project=$KRELLIS_ROOT
 call() { qdbus6 org.kde.KWin /Krellis org.kde.kwin.KWin.KrellisEffect."$@"; }
 trap 'for process in ${clients:-}; do kill "$process" 2>/dev/null || true; done' EXIT
+trap 'echo "FAIL restore at line $LINENO"' ERR
 test -s "$XDG_STATE_HOME/krellis/session.json"
 c++ -fPIC "$project/scenarios/input-client.cpp" -o "$NEST_WORK/input-client" $(pkg-config --cflags --libs Qt6Widgets)
 clients=
@@ -15,6 +16,11 @@ for type in gamma beta alpha duplicate duplicate; do
     "$NEST_WORK/input-client" "persist-$type" --small-min >>"$NEST_OUT/client-$type.txt" 2>&1 & clients="$clients $!"
     sleep 0.2
 done
+# Insertion follows the pointer, not necessarily arrival order.
+duplicates=$(call dump | awk '/^ORDER /{for(i=2;i<=NF;i++) if ($i=="p4" || $i=="p5") print $i}')
+[[ "$duplicates" == $'p4\np5' || "$duplicates" == $'p5\np4' ]]
+# Ordinary application input during the startup batch must not abandon the saved layout.
+call simKey 65 true; call simKey 65 false
 sleep 2.2
 call sessionStatus | tee "$NEST_OUT/status.txt" | grep -Fx "SESSION complete 1 matched 3 ambiguous 2 pending 0 error ''"
 call dump | tee "$NEST_OUT/restored.txt"
@@ -23,7 +29,7 @@ call dump | grep "^FRAMING .* 'Persistent desk'$"
 call dump | grep "^framed 'p3'$"
 # Gamma is hidden, and the two ambiguous duplicates stayed in their fresh panels.
 call dump | grep "^p1 .*app 'persist-gamma'"
-call dump | grep "^ORDER .*p4.*p5"
+[[ $(call dump | awk '/^ORDER /{for(i=2;i<=NF;i++) if ($i=="p4" || $i=="p5") print $i}') == "$duplicates" ]]
 ! call dump | grep "^p[45] .* FLOAT"
 ! call dump | grep "^ORDER .*p1"
 "$project/tools/shot" persist-restored

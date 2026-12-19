@@ -4,6 +4,15 @@ import QtQuick
 // The scene covers the work area; the effect drives every property each frame.
 Item {
     required property QtObject theme
+    property var picks: []
+    Repeater {
+        model: picks
+        Rectangle {
+            required property rect modelData
+            x: modelData.x; y: modelData.y; width: modelData.width; height: modelData.height
+            radius: 9; color: Qt.alpha(theme.accent, 0.18); border.color: theme.accent; border.width: 2
+        }
+    }
     property real mX: 0
     property real mY: 0
     property real mW: 0

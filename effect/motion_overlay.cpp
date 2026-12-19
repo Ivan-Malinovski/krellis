@@ -20,7 +20,8 @@ void KrellisCanvas::updateMotionOverlay(double dt)
     m_liftAmount = feedback ? m_liftAmount + (liftTarget - m_liftAmount) * (1 - std::exp(-dt / 0.035)) : liftTarget;
     if (std::abs(m_liftAmount - liftTarget) < 0.005) m_liftAmount = liftTarget;
     if (m_liftAmount == 0) m_liftPanel.clear();
-    const double landing = feedback && !m_landingPanel.empty() ? std::clamp(1 - (m_nowMs - m_landingStart) / 180, 0.0, 1.0) : 0;
+    const double landingTicks = m_playful ? krellis::PlayfulMotion::ticks(krellis::PlayfulMotion::landingMs) : 180;
+    const double landing = feedback && !m_landingPanel.empty() ? std::clamp(1 - (m_nowMs - m_landingStart) / landingTicks, 0.0, 1.0) : 0;
     const double rewind = feedback && !m_rewindPanels.empty() ? std::clamp(1 - (m_nowMs - m_rewindStart) / 220, 0.0, 1.0) : 0;
     if (landing == 0) m_landingPanel.clear();
     if (rewind == 0) m_rewindPanels.clear();

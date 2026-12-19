@@ -5,6 +5,8 @@
 #include "effect/offscreenquickview.h"
 #include "fuzzy.h"
 #include <QKeyEvent>
+#include <QBuffer>
+#include <QIcon>
 #include <QLoggingCategory>
 #include <QQuickItem>
 #include <algorithm>
@@ -13,6 +15,17 @@ Q_DECLARE_LOGGING_CATEGORY(krellisLog)
 
 namespace KWin {
 using namespace krellis;
+
+QString KrellisCanvas::windowIcon(EffectWindow *window)
+{
+    const auto icon = window->icon();
+    if (icon.isNull()) return {};
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    if (!icon.pixmap(32,32).save(&buffer, "PNG")) return {};
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+}
 
 void KrellisCanvas::ensurePaletteScene()
 {
@@ -46,8 +59,18 @@ void KrellisCanvas::closePalette()
 {
     if (!m_paletteOn) return;
     m_paletteOn = false;
+    if (m_map) m_map->rootItem()->setProperty("preview", QStringList());
     m_paletteItems.clear();
     m_paletteRanked.clear();
+    schedule();
+}
+
+void KrellisCanvas::searchCommands()
+{
+    if (!m_paletteOn || !m_palette) return;
+    m_paletteQuery = QStringLiteral(">");
+    m_palette->rootItem()->setProperty("query", m_paletteQuery);
+    rankPalette();
     schedule();
 }
 
@@ -57,7 +80,10 @@ void KrellisCanvas::rankPalette()
     candidates.reserve(m_paletteItems.size());
     for (const auto &item : m_paletteItems)
         candidates.push_back({{item.title.toStdString(), 1.0}, {item.app.toStdString(), 0.8}, {item.detail.toStdString(), 0.5}});
-    m_paletteRanked = fuzzyRank(m_paletteQuery.toStdString(), candidates);
+    const bool commands = m_paletteQuery.startsWith(QLatin1Char('>'));
+    const auto query = commands ? m_paletteQuery.mid(1).trimmed() : m_paletteQuery;
+    m_paletteRanked = fuzzyRank(query.toStdString(), candidates);
+    std::erase_if(m_paletteRanked, [&](size_t i) { return m_paletteItems[i].command != commands; });
     m_paletteSel = m_paletteFirst = 0;
     m_paletteDirty = true;
 }
@@ -68,7 +94,7 @@ void KrellisCanvas::paletteMove(int delta)
     if (n == 0) return;
     m_paletteSel = ((m_paletteSel + delta) % n + n) % n;
     if (m_paletteSel < m_paletteFirst) m_paletteFirst = m_paletteSel;
-    if (m_paletteSel >= m_paletteFirst + PALETTE_ROWS) m_paletteFirst = m_paletteSel - PALETTE_ROWS + 1;
+    if (m_paletteSel >= m_paletteFirst + paletteRows()) m_paletteFirst = m_paletteSel - paletteRows() + 1;
     m_paletteDirty = true;
     schedule();
 }
@@ -96,8 +122,8 @@ bool KrellisCanvas::paletteKey(const KeyboardKeyEvent &e)
     case Qt::Key_Return: case Qt::Key_Enter: paletteGo(m_paletteSel); return true;
     case Qt::Key_Down: case Qt::Key_Tab: paletteMove(1); return true;
     case Qt::Key_Up: case Qt::Key_Backtab: paletteMove(-1); return true;
-    case Qt::Key_PageDown: paletteMove(PALETTE_ROWS); return true;
-    case Qt::Key_PageUp: paletteMove(-PALETTE_ROWS); return true;
+    case Qt::Key_PageDown: paletteMove(paletteRows()); return true;
+    case Qt::Key_PageUp: paletteMove(-paletteRows()); return true;
     default: break;
     }
     if (ctrl && (e.key == Qt::Key_N || e.key == Qt::Key_J)) { paletteMove(1); return true; }
@@ -171,15 +197,19 @@ void KrellisCanvas::updatePalette(double dt)
     }
     QQuickItem *item = m_palette->rootItem();
     if (m_paletteDirty) {
+        if (m_map) {
+            const auto preview = m_paletteRanked.empty() ? QStringList() : m_paletteItems[m_paletteRanked[m_paletteSel]].preview;
+            m_map->rootItem()->setProperty("preview", preview);
+        }
         QVariantList rows;
-        const int end = std::min<int>(int(m_paletteRanked.size()), m_paletteFirst + PALETTE_ROWS);
+        const int end = std::min<int>(int(m_paletteRanked.size()), m_paletteFirst + paletteRows());
         for (int rank = m_paletteFirst; rank < end; ++rank) {
             const auto &it = m_paletteItems[m_paletteRanked[size_t(rank)]];
             rows << QVariantMap{{QStringLiteral("title"), it.title.isEmpty() ? QStringLiteral("Untitled") : it.title},
                                 {QStringLiteral("sub"), it.view ? QStringLiteral("Saved view") : it.app},
                                 {QStringLiteral("detail"), it.detail},
                                 {QStringLiteral("view"), it.view},
-                                {QStringLiteral("badge"), badgeOf(it)}};
+                                {QStringLiteral("icon"), it.icon}, {QStringLiteral("badge"), it.command ? QStringLiteral("›") : badgeOf(it)}};
         }
         item->setProperty("rows", rows);
         item->setProperty("selected", m_paletteSel - m_paletteFirst);

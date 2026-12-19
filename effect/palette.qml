@@ -40,7 +40,7 @@ Item {
         width: Math.min(root.width - 48, 640)
         height: searchRow.height + 1 + (root.rows.length > 0 ? list.height : emptyRow.height) + footer.height
         x: Math.round((root.width - width) / 2)
-        y: Math.round(root.height * 0.14)
+        y: Math.max(0, Math.min(Math.round(root.height * 0.14), root.height - height - 8))
         radius: 14
         opacity: root.paletteOpacity
         color: Qt.alpha(theme.surface, 0.98)
@@ -69,7 +69,7 @@ Item {
                 maximumLength: 80
                 clip: true
                 Text {
-                    text: "Jump to a window or saved view"
+                    text: "Window, saved view, or > command"
                     color: theme.textDim
                     font.pixelSize: 18
                     visible: input.text.length === 0
@@ -78,8 +78,17 @@ Item {
         }
         Rectangle { id: rule; y: searchRow.height; width: parent.width; height: 1; color: Qt.alpha(theme.wash, 0.14) }
 
+        Rectangle {
+            x: 8; width: list.width - 16; height: root.rowHeight - 4; radius: 9
+            y: list.y + 2 + root.selected * root.rowHeight
+            visible: list.visible
+            color: Qt.alpha(theme.accent, 0.2)
+            border.color: Qt.alpha(theme.accent, 0.5)
+            Behavior on y { NumberAnimation { duration: Math.round(125 * root.theme.motionScale); easing.type: Easing.OutCubic } }
+        }
         Column {
             id: list
+            add: Transition { NumberAnimation { property: "opacity"; from: 0.6; to: 1; duration: Math.round(85 * root.theme.motionScale) } }
             y: searchRow.height + 1
             width: parent.width
             visible: root.rows.length > 0
@@ -93,21 +102,15 @@ Item {
                     readonly property bool current: index === root.selected
 
                     Rectangle {
-                        anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 2; bottomMargin: 2 }
-                        radius: 9
-                        visible: parent.current
-                        color: Qt.alpha(theme.accent, 0.2)
-                        border.width: 1
-                        border.color: Qt.alpha(theme.accent, 0.5)
-                    }
-                    Rectangle {
                         id: badge
                         x: 20
                         anchors.verticalCenter: parent.verticalCenter
                         width: 30; height: 30
                         radius: modelData.view ? 8 : 15
                         color: modelData.view ? Qt.alpha(theme.accent, 0.3) : theme.well
+                        Image { anchors.centerIn: parent; width: 24; height: 24; source: modelData.icon }
                         Text {
+                            visible: !modelData.icon
                             anchors.centerIn: parent
                             text: modelData.badge
                             color: modelData.view ? theme.accentSoft : theme.textDim

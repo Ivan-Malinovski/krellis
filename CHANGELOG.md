@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Stop horizontal and vertical swaps squashing a recently transferred window once the cross-monitor flight and native resize have both finished.
+
+- Make **Playful** the default for new installations and settings resets. Existing presets and pre-preset motion settings are preserved. Playful uses a springy camera, fast transitions, overshoot, pop-ins and elastic landings without per-frame layout resize requests.
+
+- Keep tab groups, ordering and selected tabs across sessions. Validate snapshots before atomic replacement, omit transient vacancies, bound saved views and keep startup restoration alive through normal typing and clicks.
+- Fix stale tracked-window references during relayout, background-output focus theft, unrelated popup resize cancellation, hidden fullscreen naming input, covered seam scrolling and cancelled rectangle framing.
+- Add Ctrl-drag swap, Shift+middle-click balance, Meta+Shift exact selection and middle-button minimap panning. Improve drawer handoffs, reversible map dismissal, tab feedback and bar overflow.
+- Add motion presets, Quick Jump `>` command search with KDE bindings, adaptive results, icons, minimap highlights, editable saved views and three reusable layout slots.
+
 - Fixed pointer input being swallowed over fullscreen windows that Krellis was already tracking.
 - **`tools/healthcheck.sh`**: a read-only PASS/FAIL for the silent failure mode behind a Plasma upgrade — the effect stops loading while `kwinrc` still says it is enabled, so the desktop quietly loses tiling, its bar and its shortcuts. Reports whether Krellis is loaded, whether the running build is the newest installed one, whether it was built for the installed KWin, and whether `kwinrc` enables it, each with the fixing command. `--quiet` and `--notify` for autostart use.
 - **Installer fixes.** `--pacman-hook=rebuild` installed through `pkexec`/`sudo` used to record `root` and root's sanitised `PATH`, so the hook would have rebuilt as root and missed user-installed `cmake`/`ninja`; it now records the invoking user and that user's login `PATH`. Installs also remove superseded `krellis*.so`/`trellis*.so` files, and `--check` gained `advisory:` lines for kwinrc entries whose plugin is missing or was built for another KWin (its exit code is unchanged).

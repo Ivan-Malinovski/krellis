@@ -102,6 +102,27 @@ class TestSession : public QObject
 {
     Q_OBJECT
 private slots:
+    void orderedTabsAndFramingMetadata()
+    {
+        auto snapshot = sample();
+        auto &c = snapshot.front();
+        c.document.root = replaceNode(c.document.root,"editor",makePanel("editor",{"editor-view","extra"},"extra"));
+        c.tabs["extra"] = {"another-app", "main"};
+        c.document.navigation.framings.front().color = 5;
+        c.document.navigation.framings.front().partial = true;
+        auto read = decodeSession(encodeSession(snapshot));
+        QVERIFY(read);
+        const auto &doc = read->front().document;
+        const auto panel = findNode(doc.root,"editor");
+        QCOMPARE(panel->views, Strings({"editor-view","extra"}));
+        QCOMPARE(panel->selected, std::string("extra"));
+        QCOMPARE(read->front().tabs.at("extra").app, std::string("another-app"));
+        QCOMPARE(doc.navigation.framings.front().color, 5);
+        QVERIFY(doc.navigation.framings.front().partial);
+        c.tabs.clear();
+        QVERIFY(!decodeSession(encodeSession(snapshot)));
+    }
+
     void uniqueMatchesRequireSingletonOnBothSides_data()
     {
         QTest::addColumn<int>("savedCount");

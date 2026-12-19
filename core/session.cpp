@@ -78,7 +78,7 @@ LayoutDocument rebindSession(const LayoutDocument &saved, const std::map<std::st
     out.navigation.frame = frame(saved.navigation.frame);
     for (const auto &framing : saved.navigation.framings) {
         const auto views = frame(framing.frame);
-        if (!views.empty()) out.navigation.framings.push_back({framing.id, framing.name, views});
+        if (!views.empty()) out.navigation.framings.push_back({framing.id, framing.name, views, framing.color, framing.partial || views.size() < framing.frame.size()});
     }
     for (const auto &panel : allPanels(out))
         for (const auto &view : panel->views) out.views[view] = {"native", {}, {}};

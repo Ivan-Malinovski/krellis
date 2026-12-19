@@ -20,10 +20,10 @@ inline const std::string SOURCE_SLOT = "__krellis-source-slot";
 enum class Region { Stage, Side, Floating };
 
 struct DropTarget {
-    enum class Kind { Dock, Tab, Stage, Float };
+    enum class Kind { Dock, Tab, Stage, Float, Swap };
     Kind kind = Kind::Float;
     DockTargetSpec spec;     // Dock
-    std::string panel;       // Tab
+    std::string panel;       // Tab or Swap
     std::optional<int> index; // Tab
     std::string stage;       // Stage
     bool operator==(const DropTarget &o) const;
@@ -112,6 +112,8 @@ public:
     /// Release or cancel. Release expresses intent immediately, even before the hover delay expires.
     DragOutcome end(bool commit, double nowMs);
 
+    /// Exchange two tiled panels, keeping their slots and tab groups intact.
+    void setSwap(bool on) { m_swap = on; }
     /// While set (a held modifier), the window drops as a float wherever the pointer is on screen,
     /// never docking, whatever it started as.
     void setForceFloat(bool on) { m_forceFloat = on; }
@@ -149,6 +151,7 @@ private:
     Rect floatRect(const LayoutDocument &next, FloatingLayer layer) const;
 
     DragHost &m_host;
+    bool m_swap = false;
     bool m_forceFloat = false;
     bool m_floatFirst = false;
     Point m_start, m_pointer;

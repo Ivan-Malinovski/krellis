@@ -1,0 +1,7 @@
+[General]
+motionPreset=snappy
+map=true
+mapPinned=true
+bar=false
+peek=0
+spawnTarget=end

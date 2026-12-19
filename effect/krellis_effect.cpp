@@ -46,7 +46,7 @@ constexpr double TabPulseMax = 0.45; // and the accent reaches this far over it
 constexpr double TwoPi = 6.283185307179586;
 constexpr double SteppingPatienceMs = 120; // longest a gliding client may sit on a size request before being asked again
 constexpr double MaxHeldSide = 8192;       // longest side asked of a client held above its tile size
-constexpr double CrossFitMs = 3000; // how long a window that changed output keeps its own aspect while its client catches up (Hyprland profile)
+constexpr double CrossFitMs = 3000; // maximum wait for a transferred client that never accepts its new size
 constexpr double LandingPatienceMs = 300; // longest a stale buffer is drawn at its own size while its client lays out
 }
 
@@ -136,7 +136,7 @@ void KrellisCanvas::prepareUnload()
     m_dragWindow = nullptr;
     m_dragFromKWin = false;
     m_drag = Drag::None;
-    m_naming = false;
+    m_renameId.clear(); m_naming = false;
     m_iconPressed.clear();
     m_nav.endGesture();
     m_tween.stop();
@@ -332,6 +332,19 @@ void KrellisEffect::registerShortcuts()
             else (this->*slot)();
         });
     }
+    // Opt-in via KDE Shortcuts. Bind positions, not generated IDs, across sessions.
+    for (int i = 0; i < 9; ++i) {
+        auto *action = new QAction(this);
+        action->setObjectName(QStringLiteral("KrellisView%1").arg(i + 1));
+        action->setText(QStringLiteral("Krellis: Saved View %1").arg(i + 1));
+        KGlobalAccel::self()->setGlobalShortcut(action, QList<QKeySequence>{});
+        connect(action, &QAction::triggered, this, [this, i] {
+            auto *canvas = current();
+            if (!canvas || i >= int(canvas->m_nav.framings().size())) return;
+            markSessionInteraction();
+            canvas->barAction(QStringLiteral("framing:") + QString::fromStdString(canvas->m_nav.framings()[i].id));
+        });
+    }
 }
 
 // Registered on demand so a disabled scratchpad does not hold Meta+G (KWin's Grid View wants it too).
@@ -394,7 +407,8 @@ void KrellisEffect::syncPinShortcut()
 void KrellisCanvas::watch(EffectWindow *w)
 {
     if (w->window()) {
-        connect(w->window(), &Window::frameGeometryChanged, this, [this] {
+        connect(w->window(), &Window::frameGeometryChanged, this, [this, w] {
+            if (auto *t = trackedFor(w); t && t->crossedMs >= 0) finishCrossFit(*t);
             // A final client configure can land after the animation clock has stopped.
             // Unmanaged covering windows matter too; refresh without polling at idle.
             if (m_motionOverlay && m_motionOverlay->opacity() > 0 && !m_applyingRest) schedule();
@@ -548,7 +562,8 @@ void KrellisCanvas::cacheVisuals()
     // post-paint. Input and configure callbacks between frames need fresh geometry.
     m_useFrameVisuals = false;
     std::erase_if(m_frameVisuals, [this](const auto &entry) { return !trackedFor(entry.first); });
-    for (const auto &t : m_windows) {
+    for (auto &t : m_windows) {
+        if (t.crossedMs >= 0) finishCrossFit(t);
         PaintedGeometry painted;
         painted.rect = visualRect(t.window, &painted.opacity);
         m_frameVisuals.insert_or_assign(t.window, painted);
@@ -620,6 +635,15 @@ std::unique_ptr<OffscreenQuickScene> KrellisCanvas::makeScene(const QString &fil
     if (!scene->rootItem()) {
         qCWarning(krellisLog) << file << "failed to load";
         return nullptr;
+    }
+    // A QML Behavior can keep changing after the canvas motion clock stops.
+    if (file == QLatin1String("tabstrips.qml") || file == QLatin1String("palette.qml")
+        || file == QLatin1String("bar.qml") || file == QLatin1String("minimap.qml")) {
+        auto damage = [this, view = scene.get()] {
+            if (!m_unloading && !m_overlaysCovered) repaintRegion(Region(view->geometry()));
+        };
+        connect(scene.get(), &OffscreenQuickView::renderRequested, scene.get(), damage);
+        connect(scene.get(), &OffscreenQuickView::sceneChanged, scene.get(), damage);
     }
     return scene;
 }
@@ -868,7 +892,7 @@ TRect KrellisCanvas::screenRect(const std::string &panel) const
 // size it is being shown at rather than jumping to its final size.
 TRect KrellisCanvas::sizingCamera() const
 {
-    return !m_session && !m_resize && m_camera.moving() ? m_camera.value : m_camera.target;
+    return !m_playful && !m_session && !m_resize && m_camera.moving() ? m_camera.value : m_camera.target;
 }
 
 TRect KrellisCanvas::restRect(const std::string &panel, const TRect *world) const
@@ -945,7 +969,7 @@ void KrellisCanvas::relayout(bool animate)
     const auto metrics = layoutMetrics();
     m_rects = m_doc.root ? layoutRects(m_doc.root, &metrics) : Entries();
     if (animate && m_glide && !before.empty())
-        m_tween.begin(before, m_nowMs);
+        startLayoutTween(before, m_nowMs);
     m_nav.sync();
     refreshRects();
     applyRest();
@@ -1036,7 +1060,8 @@ void KrellisCanvas::applyRest(bool stepping, bool navigationOnly)
         // Clients are asked for the size they are being drawn at, so a layout glide (maximize, dock,
         // drop, rule change) never lays their contents out at the final size ahead of the animation.
         TRect stepped;
-        if (!previewed)
+        // Playful transforms the available buffer; never configure clients to the overshoot.
+        if (!previewed && !m_playful)
             if (const TRect *world = worldRect(t.panel)) {
                 stepped = m_tween.apply(t.panel, *world);
                 previewed = &stepped;
@@ -1129,14 +1154,18 @@ double KrellisCanvas::fadeProgress(EffectWindow *w) const
     return p * p * (3 - 2 * p);
 }
 
-void KrellisCanvas::configureAnimations(bool hyprland, const QString &style)
+void KrellisCanvas::configureAnimations(bool hyprland, bool playful, const QString &style)
 {
     if (!hyprland)
         for (auto it = m_fades.begin(); it != m_fades.end();) {
             if (m_effect) m_effect->unredirect(it->first);
             it = m_fades.erase(it);
         }
-    if (m_hyprland != hyprland) {
+    if (m_playful != playful) {
+        const SpringFactory lively = []() -> Spring1D * { return new KwinSpring(0, 460, .81); };
+        m_camera.retune(playful ? lively : kwinSpringFactory());
+    }
+    if (m_hyprland != hyprland || m_playful != playful) {
         m_cameraResizeTimer.stop();
         m_cameraResizePending = false;
         m_restCamera.reset();
@@ -1144,6 +1173,7 @@ void KrellisCanvas::configureAnimations(bool hyprland, const QString &style)
         m_landings.clear();
         for (auto &t : m_windows) t.motionTarget.reset();
     }
+    m_playful = playful;
     m_hyprland = hyprland;
     m_windowAnimation = style;
 }
@@ -1364,7 +1394,7 @@ void KrellisCanvas::windowAdded(EffectWindow *w, bool alreadyJudged)
         dockAtSpawn(panel);
     }
     m_windows.push_back(t);
-    if (effects->activeWindow() == w) m_lastActivePanel = t.panel; // KWin activated it before we heard of it
+    if (effects->activeWindow() == w) { m_lastActivePanel = t.panel; m_ownedFocus = true; } // KWin activated it before we heard of it
     // A native minimized window must enter the hidden model before the first
     // layout can issue a configure. Hidden clients may not acknowledge resizes.
     if (w->isMinimized()) m_doc = hidePanel(m_doc, t.panel);
@@ -1378,7 +1408,7 @@ void KrellisCanvas::windowAdded(EffectWindow *w, bool alreadyJudged)
 
 void KrellisCanvas::windowClosed(EffectWindow *w)
 {
-    if (m_resize) finishResize(false);
+    if (m_resize && (trackedFor(w) || stowedFor(w))) finishResize(false);
     if (w->isPopupWindow()) {
         double opacity = 1;
         if (const auto from = m_glide ? visualRect(w, &opacity) : std::nullopt)
@@ -1431,10 +1461,11 @@ void KrellisCanvas::windowClosed(EffectWindow *w)
         // Closing the window you are on hands focus to its neighbour in the layout, not to whatever KWin last
         // stacked; KWin picks its own successor after this signal, so the hand-over waits one event-loop turn.
         std::string next;
-        if (m_closeFocus && (effects->activeWindow() == w || m_lastActivePanel == m_windows[i].panel))
+        auto *active = effects->activeWindow();
+        const bool wasActive = active == w || (!active && m_ownedFocus && m_lastActivePanel == m_windows[i].panel);
+        if (m_closeFocus && wasActive)
             next = closeFocusPanel(m_doc, m_windows[i].view);
         const std::string panelId = m_windows[i].panel;
-        const bool wasActive = effects->activeWindow() == w || m_lastActivePanel == panelId;
         m_doc = closeView(m_doc, m_windows[i].view);
         m_windows.erase(m_windows.begin() + long(i));
         // The tile outlives its shown tab when other tabs are left: focus goes to the tab that takes over.
@@ -1443,6 +1474,7 @@ void KrellisCanvas::windowClosed(EffectWindow *w)
         updateDock();
         if (!next.empty())
             QTimer::singleShot(0, this, [this, next] {
+                if (auto *active = effects->activeWindow(); active && active->screen() != m_output) return;
                 if (Tracked *t = trackedForPanel(next); t && !t->window->isMinimized())
                     effects->activateWindow(t->window);
             });
@@ -1452,6 +1484,7 @@ void KrellisCanvas::windowClosed(EffectWindow *w)
 
 void KrellisCanvas::windowActivated(EffectWindow *w)
 {
+    if (w) m_ownedFocus = w->screen() == m_output && (trackedFor(w) || stowedFor(w));
     Tracked *t = trackedFor(w);
     if (!t && stowedFor(w)) { // something asked for a tab that is behind another (a launcher, the app itself): bring it forward
         selectTab(stowedFor(w)->view, false);
@@ -1461,11 +1494,12 @@ void KrellisCanvas::windowActivated(EffectWindow *w)
         return;
     m_lastActivePanel = t->panel;
     // Whoever asked for this window (the start menu, a launcher, the app itself) wants to see it: a stashed one slides out.
-    slideOutDrawer(t->panel);
-    if (floatScreen(t->panel))
-        m_doc = raiseFloat(m_doc, t->panel);
+    const auto panel = t->panel;
+    slideOutDrawer(panel);
+    if (floatScreen(panel))
+        m_doc = raiseFloat(m_doc, panel);
     else
-        m_nav.reveal(t->panel);
+        m_nav.reveal(panel);
 }
 
 void KrellisCanvas::updateDock()
@@ -1498,6 +1532,11 @@ static QString sceneKey(const std::unique_ptr<OffscreenQuickScene> &scene, QPoin
     QMetaObject::invokeMethod(scene->rootItem(), "hit", Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, local.x()), Q_ARG(QVariant, local.y()),
                               Q_ARG(QVariant, QVariant()));
     return out.toString();
+}
+
+QString KrellisCanvas::sheetHit(QPointF p) const
+{
+    return m_sheetWanted && !m_overlaysCovered && m_sheetOpacity > 0.8 ? sceneKey(m_sheet, p) : QString();
 }
 
 bool KrellisCanvas::overUi(QPointF p) const { return !m_overlaysCovered && (sceneContains(m_bar, p) || (m_mapOn && sceneContains(m_map, p))); }
@@ -1555,12 +1594,13 @@ void KrellisCanvas::updateBar()
         QVariantMap m;
         m[QStringLiteral("id")] = QString::fromStdString(f.id);
         m[QStringLiteral("name")] = QString::fromStdString(f.name);
+        m[QStringLiteral("color")] = f.color;
+        m[QStringLiteral("partial")] = f.partial;
         m[QStringLiteral("current")] = !f.frame.empty() && f.frame.front() == m_nav.framed();
         framings << m;
     }
-    QStringList labels;
-    for (EffectWindow *w : m_dockOrder)
-        labels << w->caption();
+    QStringList labels, icons;
+    for (EffectWindow *w : m_dockOrder) labels << w->caption();
     const int hidden = int(m_dockOrder.size());
     const int scratch = int(std::count_if(m_windows.begin(), m_windows.end(), [this](const Tracked &w) { return scratchWindow(w.window); }));
     const int open = int(m_windows.size()) - hidden - scratch;
@@ -1572,16 +1612,21 @@ void KrellisCanvas::updateBar()
     item->setProperty("nameError", m_nameError);
     const QString signature = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10")
                                   .arg(geo.x()).arg(geo.y()).arg(geo.width())
-                                  .arg(framings.size() ? QString::number(qHash(QVariant(framings).toString())) : QString(), labels.join(QLatin1Char(',')), count)
+                                  .arg(QString::number(framings.size()), labels.join(QLatin1Char(',')), count)
                                   .arg(m_nav.canGoBack() * 8 + m_nav.canGoForward() * 4 + m_mapOn * 2 + m_nav.overviewing())
                                   .arg(m_hoverKey + m_pressKey, m_hint);
-    if (signature == m_barSignature && m_bar->geometry() == Rect(geo))
+    if (signature == m_barSignature && m_bar->geometry() == Rect(geo)
+        && item->property("framings").toList() == framings)
         return;
     m_barSignature = signature;
     const Rect old = m_bar->geometry();
     m_bar->setGeometry(Rect(geo));
     item->setProperty("framings", framings);
-    item->setProperty("labels", labels);
+    if (item->property("labels").toStringList() != labels) {
+        for (auto *w : m_dockOrder) icons << windowIcon(w);
+        item->setProperty("icons", icons);
+        item->setProperty("labels", labels);
+    }
     item->setProperty("overviewCurrent", m_nav.overviewing());
     item->setProperty("canBack", m_nav.canGoBack());
     item->setProperty("canForward", m_nav.canGoForward());
@@ -1611,6 +1656,7 @@ void KrellisCanvas::updateMap(bool force)
         force = true;
     }
     QQuickItem *item = m_map->rootItem();
+    item->setProperty("shown", m_mapOn);
     if (!m_mapOn && item->property("settled").toBool()) {
         const Rect g = m_map->geometry();
         m_map.reset();
@@ -1685,7 +1731,6 @@ void KrellisCanvas::updateMap(bool force)
     item->setProperty("camY", c.y);
     item->setProperty("camW", c.w);
     item->setProperty("camH", c.h);
-    item->setProperty("shown", m_mapOn);
     const QSizeF size(item->implicitWidth(), item->implicitHeight());
     // Flush with the screen edge: the card slides off it when the map auto-hides.
     const QRect geo(int(m_uiScreen.right() - size.width()), int(m_uiScreen.bottom() - barHeight() - size.height() - 8), int(size.width()), int(size.height()));
@@ -1756,7 +1801,9 @@ QString KrellisCanvas::spawnLabel() const
 
 void KrellisCanvas::barAction(const QString &key)
 {
-    if (key == QLatin1String("overview")) {
+    if (key.startsWith(QLatin1String("page:")) && m_bar) {
+        QMetaObject::invokeMethod(m_bar->rootItem(), "page", Q_ARG(QVariant, key.mid(5)));
+    } else if (key == QLatin1String("overview")) {
         m_nav.overview();
     } else if (key == QLatin1String("back")) {
         m_nav.back();
@@ -1766,7 +1813,7 @@ void KrellisCanvas::barAction(const QString &key)
         if (m_naming) submitFramingName();
         else beginFramingName();
     } else if (key == QLatin1String("name-cancel")) {
-        m_naming = false;
+        m_renameId.clear(); m_naming = false;
         m_nameError = false;
     } else if (key == QLatin1String("map")) {
         m_mapOn = !m_mapOn;
@@ -1801,8 +1848,9 @@ void KrellisCanvas::barAction(const QString &key)
                 return nullptr;
             }()) {
             // A drawer's sliver on the map slides it out, and keeps it out while the pointer is off at the map.
+            auto *window = t->window;
             slideOutDrawer(t->panel);
-            effects->activateWindow(t->window);
+            effects->activateWindow(window);
         }
     } else if (key.startsWith(QLatin1String("framing:"))) {
         m_nav.goFraming(key.mid(8).toStdString());
@@ -1839,6 +1887,12 @@ void KrellisCanvas::startFlight(EffectWindow *w, FlightKind kind, TRect from, TR
     f.fromOpacity = opacity;
     f.hyprland = m_hyprland;
     f.duration = kind == FlightKind::Appear ? APPEAR_MS : kind == FlightKind::Hide ? krellis::DOCK_HIDE_MS : kind == FlightKind::Glide ? krellis::Motion::layoutMs : krellis::DOCK_RESTORE_MS;
+    if (m_playful) {
+        const auto *tracked = trackedFor(w);
+        const bool drawer = tracked && m_drawers.count(tracked->panel);
+        f.duration = PlayfulMotion::ticks(kind == FlightKind::Appear ? PlayfulMotion::appearMs
+            : kind == FlightKind::Hide ? 150 : drawer ? PlayfulMotion::drawerMs : PlayfulMotion::layoutMs);
+    }
     if (m_hyprland) {
         f.duration = kind == FlightKind::Appear ? HyprlandMotion::inMs
             : kind == FlightKind::Hide ? HyprlandMotion::outMs : HyprlandMotion::moveMs;
@@ -1884,7 +1938,7 @@ bool KrellisCanvas::flightRect(EffectWindow *w, const Tracked &t, TRect &rect, d
     case FlightKind::Appear: {
         const double e = APPEAR_EASE(p);
         const TRect r = belowTabs(t.panel, screenRect(t.panel));
-        const double s = 0.97 + 0.03 * e;
+        const double s = m_playful ? PlayfulMotion::pop(p) : 0.97 + 0.03 * e;
         rect = {r.x + r.w * (1 - s) / 2, r.y + r.h * (1 - s) / 2, r.w * s, r.h * s};
         opacity = e;
         return true;
@@ -1898,7 +1952,12 @@ bool KrellisCanvas::flightRect(EffectWindow *w, const Tracked &t, TRect &rect, d
         return true;
     }
     case FlightKind::Glide: {
-        rect = krellis::lerpRect(f.from, shownRect(t.panel), krellis::easeOutQuint(p));
+        const TRect to = shownRect(t.panel);
+        rect = krellis::lerpRect(f.from, to, m_playful ? PlayfulMotion::glide(p) : krellis::easeOutQuint(p));
+        if (m_playful) {
+            rect.w = std::max(rect.w, .85 * std::min(f.from.w, to.w));
+            rect.h = std::max(rect.h, .85 * std::min(f.from.h, to.h));
+        }
         opacity = f.fromOpacity + (1 - f.fromOpacity) * krellis::easeOutQuint(p);
         return true;
     }
@@ -1914,7 +1973,7 @@ bool KrellisCanvas::flightRect(EffectWindow *w, const Tracked &t, TRect &rect, d
 
 void KrellisCanvas::minimizedChanged(EffectWindow *w)
 {
-    if (m_resize) finishResize(false);
+    if (m_resize && trackedFor(w)) finishResize(false);
     Tracked *t = trackedFor(w);
     if (!t)
         return;
@@ -1949,9 +2008,10 @@ void KrellisCanvas::minimizedChanged(EffectWindow *w)
         // A completed hidden window has no painted rect; an interrupted hide does.
         if (m_flights.count(w))
             from = visualRect(w, &opacity).value_or(from);
-        m_doc = restorePanel(m_doc, t->panel, krellis::FloatingLayer::Overlay);
+        const auto panel = t->panel;
+        m_doc = restorePanel(m_doc, panel, krellis::FloatingLayer::Overlay);
         relayout(true);
-        m_nav.reveal(t->panel);
+        m_nav.reveal(panel);
         applyRest();
         updateDock();
         startFlight(w, FlightKind::Restore, from, {}, opacity);
@@ -1977,17 +2037,20 @@ void KrellisCanvas::prePaintScreen(ScreenPrePaintData &data)
     m_useFrameVisuals = false;
     indexWindows();
     ++m_framePasses;
-    const auto ms = m_clock.tick(data.view).count();
+    const double scale = m_theme->motionScale();
+    const double elapsedMs = m_clock.tick(data.view).count();
+    const double ms = scale > 0 ? elapsedMs / scale : elapsedMs;
     m_nowMs += double(ms);
     // The scenes live in KWin's overlay item, above every window, a fullscreen one included.
     m_overlaysCovered = std::any_of(m_windows.begin(), m_windows.end(), [](const Tracked &t) { return t.window->isFullScreen() && !t.window->isMinimized(); });
+    if (m_overlaysCovered && m_naming) { m_renameId.clear(); m_naming = false; m_nameError = false; updateBar(); }
     if (m_overlaysCovered && m_paletteOn) closePalette(); // it would sit hidden over a window that keeps the keyboard
     updatePins();
     for (auto *scene : {&m_bar, &m_map, &m_tileScene, &m_drawerTabs, &m_tabStrips, &m_slot, &m_motionOverlay, &m_toast, &m_sheet, &m_palette, &m_marquee})
         if (*scene) (*scene)->setVisible(!m_overlaysCovered);
     m_layerTarget = layerShown() ? 1 : 0;
     if (m_layerDim != m_layerTarget) {
-        const double step = double(ms) / 180.0; // the dim eases in and out in about a fifth of a second
+        const double step = scale > 0 ? ms / 180.0 : 1; // the dim eases in and out in about a fifth of a second
         m_layerDim = m_layerDim < m_layerTarget ? std::min(m_layerTarget, m_layerDim + step) : std::max(m_layerTarget, m_layerDim - step);
         m_animating = true;
     }
@@ -2001,14 +2064,14 @@ void KrellisCanvas::prePaintScreen(ScreenPrePaintData &data)
             const bool previewChanged = m_session->tick(m_nowMs);
             if (m_session->active()) {
                 m_lifted = m_session->liftedRect(m_nowMs);
-                if (!m_hyprland || previewChanged) applyRest();
+                if ((!m_hyprland && !m_playful) || previewChanged) applyRest();
             }
         }
         if (m_resize) m_camera.jump(m_resize->camera);
         m_nav.tick(dt, realMs()); // may hand a pending flight its destination
         const bool springing = m_camera.step(dt);
         const bool tweening = m_tween.step(m_nowMs);
-        if (!m_session && !m_resize) {
+        if (!m_playful && !m_session && !m_resize) {
             // Clients follow the glide in real steps (camera moves included), so their contents are
             // never laid out at the final size and squashed into the shrinking or growing rect.
             if (tweening || springing) applyRest(true);
@@ -2018,7 +2081,7 @@ void KrellisCanvas::prePaintScreen(ScreenPrePaintData &data)
         // Layout edits, drag motions and native resize already call applyRest.
         // Activation can move the camera without a layout edit; handle that
         // once here. Pure screen-space flights never need native geometry work.
-        if (m_hyprland && (!m_restCamera || !sameRectEps(*m_restCamera, sizingCamera()))) applyRest();
+        if ((m_hyprland || m_playful) && (!m_restCamera || !sameRectEps(*m_restCamera, sizingCamera()))) applyRest();
         for (auto it = m_flights.begin(); it != m_flights.end();) {
             const auto &flight = it->second;
             const double elapsed = animationNow(flight.hyprland) - flight.start;
@@ -2055,11 +2118,12 @@ void KrellisCanvas::prePaintScreen(ScreenPrePaintData &data)
         std::erase_if(m_popups, [this](const auto &p) { return m_nowMs - p.second >= APPEAR_MS; });
         cacheVisuals();
         refreshRects();
-        updateSlot(dt);
-        updateMarquee(dt);
+        const auto overlayDt = scale > 0 ? dt : 1.0;
+        updateSlot(overlayDt);
+        updateMarquee(overlayDt);
         updateToast();
-        updateSheet(dt);
-        updatePalette(dt);
+        updateSheet(overlayDt);
+        updatePalette(overlayDt);
         const double areaProgress = std::clamp((m_nowMs - m_areaChangedMs) / krellis::Motion::layoutMs, 0.0, 1.0);
         if (!m_uiFrom.isEmpty()) {
             const double t = krellis::easeOutQuint(areaProgress);
@@ -2067,8 +2131,8 @@ void KrellisCanvas::prePaintScreen(ScreenPrePaintData &data)
                                 m_uiFrom.size() + (m_screen.size() - m_uiFrom.size()) * t);
             updateBar();
         }
-        updateTiles(dt);
-        updateMotionOverlay(dt);
+        updateTiles(overlayDt);
+        updateMotionOverlay(overlayDt);
         updateMap();
         updateDrawerTabs(dt);
         updateTabStrips();
@@ -2228,6 +2292,20 @@ void KrellisCanvas::frameChanged(EffectWindow *w, const RectF &old)
     schedule();
 }
 
+// The transfer and native configure can finish in either order. Latch completion
+// on the last flight frame or a late client commit: a subsequent local swap must
+// not reactivate aspect fitting just because it requests a different width/height.
+void KrellisCanvas::finishCrossFit(Tracked &t)
+{
+    const auto flight = m_flights.find(t.window);
+    if (flight != m_flights.end() && flight->second.crossOutput) return;
+    const QRectF frame = t.window->frameGeometry();
+    if (realMs() - t.crossedMs >= CrossFitMs
+        || (t.requested && std::abs(frame.width() - t.requested->width()) <= 1
+            && std::abs(frame.height() - t.requested->height()) <= 1))
+        t.crossedMs = -1;
+}
+
 // A client asked for a size it has not yet landed, within the patience window. Clients held at another
 // size by rules never land, and are scaled by design instead.
 bool KrellisCanvas::awaitingLanding(const Tracked &t) const
@@ -2271,9 +2349,15 @@ std::optional<TRect> KrellisCanvas::visualRect(EffectWindow *w, double *opacity)
         else
             flightRect(w, t, rect, alpha);
         if (opacity) *opacity = alpha;
+        if (m_playful && !m_resize && !m_session && t.panel == m_landingPanel) {
+            const double progress = (m_nowMs - m_landingStart) / PlayfulMotion::ticks(PlayfulMotion::landingMs);
+            const double height = rect.h * PlayfulMotion::compression(progress);
+            rect.y += rect.h - height; // foot stays planted through the impact
+            rect.h = height;
+        }
         // This profile scales the available buffer directly. Avoid calculating
         // native minimums and aspect-fit constraints that it never uses.
-        if (m_hyprland) {
+        if (m_hyprland || m_playful) {
             // A window carried to another output can change shape (landscape
             // to portrait), and scaling the old buffer into that tile stretches it several times over until
             // its client lands. Such a window keeps its own aspect, drawn at the largest uniform scale that
@@ -2390,7 +2474,7 @@ bool KrellisCanvas::handleKey(const KeyboardKeyEvent &e)
     if (m_paletteOn) return paletteKey(e);
     if (m_naming && m_bar && m_bar->rootItem()) {
         if (e.key == Qt::Key_Escape) {
-            if (e.state == KeyboardKeyState::Pressed) { m_naming = false; m_nameError = false; updateBar(); }
+            if (e.state == KeyboardKeyState::Pressed) { m_renameId.clear(); m_naming = false; m_nameError = false; updateBar(); }
         } else if (e.key == Qt::Key_Return || e.key == Qt::Key_Enter) {
             if (e.state == KeyboardKeyState::Pressed) submitFramingName();
         } else {
@@ -2409,6 +2493,14 @@ bool KrellisCanvas::handleKey(const KeyboardKeyEvent &e)
             m_pressKey.clear();
             finishMapSelect(false);
         }
+        return true;
+    }
+    if (e.key == Qt::Key_Escape && m_mapPanning) {
+        m_mapPanning = false;
+        m_nav.endGesture();
+        m_camera.jump(m_mapOrigin);
+        applyRest();
+        schedule();
         return true;
     }
     // Esc abandons a rectangle selection and returns to the current framing.
@@ -2432,14 +2524,31 @@ bool KrellisCanvas::handleButton(const PointerButtonEvent &e)
     }
     if (e.button == Qt::MiddleButton) {
         if (e.state == PointerButtonState::Released) {
+            if (m_mapPanning) {
+                m_mapPanning = false;
+                m_nav.endGesture(); // keep the exact scale and position, not bestFit()
+                applyRest();
+                schedule();
+            }
             const bool ours = m_swallowMiddle;
             m_swallowMiddle = false;
             return ours;
         }
+        if (!m_overlaysCovered && m_mapOn && m_map && mapSelectKey(barKey(e.position))) {
+            m_mapPanSize = m_map->rootItem()->property("stageRect").toRectF().size();
+            if (m_mapPanSize.isEmpty()) return false;
+            m_mapPanning = m_swallowMiddle = true;
+            m_dragLast = e.position;
+            m_mapOrigin = m_camera.value;
+            return true;
+        }
         std::string split;
         int index = 0;
         if (overUi(e.position) || !seamAt(e.position, &split, &index)) return false;
-        {
+        if (e.modifiers & Qt::ShiftModifier) {
+            EditScope edit(*this, "balance divider");
+            m_doc.root = balanceBoundary(m_doc.root, layoutMetrics(), split, index);
+        } else {
             EditScope edit(*this, "flip split");
             m_doc.root = krellis::flipBoundary(m_doc.root, split, index, krellis::uid("split"));
         }
@@ -2459,7 +2568,17 @@ bool KrellisCanvas::handleButton(const PointerButtonEvent &e)
                 finishMapSelect(true);
                 return true;
             }
-            if (!pressed.isEmpty() && barKey(e.position) == pressed)
+            const auto released = barKey(e.position);
+            if (pressed.startsWith(QLatin1String("framing:")) && released.startsWith(QLatin1String("framing:"))) {
+                const auto id = pressed.mid(8).toStdString();
+                if (pressed != released) m_nav.moveFraming(id, released.mid(8).toStdString());
+                else if (e.modifiers & Qt::ShiftModifier) { m_renameId = id; beginFramingName(); }
+                else if (e.modifiers & Qt::ControlModifier) m_nav.editFraming(id, {}, true, false);
+                else if (e.modifiers & Qt::AltModifier) m_nav.editFraming(id, {}, false, true);
+                else barAction(pressed);
+                m_barSignature.clear();
+                updateBar();
+            } else if (!pressed.isEmpty() && released == pressed)
                 barAction(pressed);
             else
                 updateBar();
@@ -2491,6 +2610,7 @@ bool KrellisCanvas::handleButton(const PointerButtonEvent &e)
     if (square || (e.modifiers & GESTURE_MODS) == GESTURE_MODS) {
         m_dragLast = m_dragAnchor = e.position;
         if (square) {
+            m_exact = e.modifiers.testFlag(Qt::ShiftModifier);
             m_drag = Drag::Rect;
             m_nav.endGesture();
             m_rectView = m_camera.value;
@@ -2505,6 +2625,14 @@ bool KrellisCanvas::handleButton(const PointerButtonEvent &e)
 
 bool KrellisCanvas::handleMotion(const PointerMotionEvent &e)
 {
+    if (m_mapPanning) {
+        const auto d = e.position - m_dragLast;
+        m_dragLast = e.position;
+        const auto v = viewport();
+        m_nav.zoom(1, {0.5,0.5}, {-d.x()*v.x/(m_mapPanSize.width()*m_mapOrigin.w),
+                                   -d.y()*v.y/(m_mapPanSize.height()*m_mapOrigin.h)});
+        return true;
+    }
     updateDrawerHover(e);
     if (handleIconMotion(e) || tabMotion(e.position)) return true;
     if (m_naming && barKey(e.position) == QLatin1String("name-edit") && m_bar) {
@@ -2524,6 +2652,13 @@ bool KrellisCanvas::handleMotion(const PointerMotionEvent &e)
         const QString key = barKey(e.position);
         if (key != m_hoverKey) {
             m_hoverKey = key;
+            if (m_map && !m_paletteOn) {
+                QStringList preview;
+                if (key.startsWith(QLatin1String("framing:")))
+                    for (const auto &f : m_nav.framings()) if (f.id == key.mid(8).toStdString())
+                        for (const auto &id : f.frame) preview << QString::fromStdString(id);
+                m_map->rootItem()->setProperty("preview", preview);
+            }
             updateBar();
         }
         return false;
@@ -2586,7 +2721,20 @@ void KrellisCanvas::moveRectSelect(QPointF pointer)
     const TRect world = krellis::rectangleCamera({m_dragAnchor.x(), m_dragAnchor.y()}, {pointer.x(), pointer.y()}, viewport, m_rectView);
     const TRect s = toScreen(world); // against the live camera, which does not move during the gesture
     m_rectBand = QRectF(s.x, s.y, s.w, s.h);
-    m_rectCandidate = (s.w >= 8 && s.h >= 8) ? krellis::bestFit(world, m_nav.entries()) : std::string();
+    m_exactPicks.clear();
+    m_exactRects.clear();
+    if (m_exact && s.w >= 8 && s.h >= 8) {
+        for (const auto &[id,entry] : m_nav.entries()) {
+            if (entry.node->kind != Node::Kind::Panel || entry.node->vacant) continue;
+            const auto r = panelScreen(entry.rect);
+            const QRectF box(r.x,r.y,r.w,r.h);
+            if (box.intersects(m_rectBand)) {
+                m_exactPicks.push_back(id);
+                m_exactRects << box;
+            }
+        }
+    }
+    m_rectCandidate = (!m_exact && s.w >= 8 && s.h >= 8) ? krellis::bestFit(world, m_nav.entries()) : std::string();
     if (!m_rectCandidate.empty()) {
         if (const krellis::Entry *entry = m_nav.entries().find(m_rectCandidate)) {
             m_candTarget = panelScreen(entry->rect);
@@ -2601,10 +2749,12 @@ void KrellisCanvas::moveRectSelect(QPointF pointer)
 
 void KrellisCanvas::finishRectSelect(bool commit)
 {
-    const std::string pick = commit && !m_rectCandidate.empty() ? m_rectCandidate : m_nav.framed();
+    if (commit && !m_exactPicks.empty()) m_nav.frameTiles(m_exactPicks);
+    else if (commit && !m_rectCandidate.empty()) m_nav.focus(m_rectCandidate);
+    m_exactPicks.clear();
+    m_exactRects.clear();
     m_rectCandidate.clear();
     m_rectBand = QRectF();
-    m_nav.focus(pick);
     applyRest();
     schedule();
 }
@@ -2659,6 +2809,7 @@ void KrellisCanvas::updateMarquee(double dt)
         return;
     }
     QQuickItem *item = m_marquee->rootItem();
+    item->setProperty("picks", m_exactRects);
     item->setProperty("mX", m_rectBand.x());
     item->setProperty("mY", m_rectBand.y());
     item->setProperty("mW", m_rectBand.width());
@@ -2756,13 +2907,23 @@ void KrellisCanvas::refreshRects()
                     m_lastRects[t.panel] = {r->x - m_area.x(), r->y - m_area.y(), r->w, r->h};
 }
 
+void KrellisCanvas::startLayoutTween(const std::map<std::string, TRect> &from, double nowMs, bool landing)
+{
+    if (m_playful) {
+        const double ms = landing ? PlayfulMotion::landingMs : PlayfulMotion::layoutMs;
+        m_tween.begin(from, nowMs, PlayfulMotion::ticks(ms), PlayfulMotion::launch);
+    } else {
+        m_tween.begin(from, nowMs, landing ? 240 : Motion::layoutMs);
+    }
+}
+
 void KrellisCanvas::beginTween(const krellis::RectMap &previous, double nowMs)
 {
     std::map<std::string, TRect> from;
     for (const auto &kv : previous)
         if (const auto w = fromScreenRect(kv.second))
             from[kv.first] = *w;
-    if (m_glide) m_tween.begin(from, nowMs);
+    if (m_glide) startLayoutTween(from, nowMs);
 }
 
 void KrellisCanvas::userMoveStarted(EffectWindow *w)
@@ -2840,6 +3001,7 @@ void KrellisCanvas::moveDrag(QPointF pointer)
     // first a drag already floats, and the same inversion would tile it. The latch lasts until the drop.
     if (m_shakeFloat && !m_floatFirst && !m_shakeLatched && m_shake.feed(pointer.x(), pointer.y(), std::int64_t(realMs())))
         m_shakeLatched = true;
+    m_session->setSwap(m_ctrlHeld);
     m_session->setForceFloat(floatModifierHeld());
     m_session->setFloatFirst(m_floatFirst);
     const QPointF rel = pointer - m_area.topLeft();
@@ -2873,7 +3035,7 @@ void KrellisCanvas::endDrag(bool commit)
     for (const auto &kv : out.from)
         if (const auto w = fromScreenRect(kv.second))
             from[kv.first] = *w;
-    if (m_glide) m_tween.begin(from, m_nowMs, 240);
+    if (m_glide) startLayoutTween(from, m_nowMs, true);
     m_landingPanel = out.committed && commit ? out.liftedId : std::string();
     m_landingStart = m_nowMs;
     relayout(false);
@@ -2888,7 +3050,7 @@ void KrellisCanvas::endDrag(bool commit)
         for (const auto &t : m_windows)
             if (t.panel == out.liftedId) {
                 startFlight(t.window, FlightKind::Glide, {lifted->second.x + m_area.x(), lifted->second.y + m_area.y(), lifted->second.w, lifted->second.h}, {});
-                if (m_glide) m_flights.at(t.window).duration = 240;
+                if (m_glide) m_flights.at(t.window).duration = m_playful ? PlayfulMotion::ticks(PlayfulMotion::landingMs) : 240;
             }
     schedule();
     if (commit && moving && m_transfer && m_output && !QRectF(QRect(m_output->geometry())).contains(m_windowPointer))
@@ -3219,6 +3381,12 @@ void KrellisCanvas::flipActive()
 bool KrellisCanvas::seamAt(QPointF pos, std::string *split, int *index, QPointF *snapped, bool *sideBySide) const
 {
     if (m_session || m_resize || !m_doc.root) return false;
+    for (const auto &f : m_doc.floating) {
+        const auto *t = presentedPanel(f.panel->id);
+        if (!t || t->window->isMinimized()) continue;
+        const auto r = visualRect(t->window);
+        if (r && QRectF(r->x, r->y, r->w, r->h).contains(pos)) return false;
+    }
     const TRect &cam = m_camera.value;
     const double reach = GAP + 2;
     std::function<bool(const krellis::NodePtr &)> walk = [&](const krellis::NodePtr &node) {
@@ -3265,7 +3433,7 @@ void KrellisCanvas::stashActive()
     if (m_resize) finishResize(false);
     const int i = activeIndex();
     if (i < 0) return;
-    const Tracked &t = m_windows[size_t(i)];
+    const Tracked t = m_windows[size_t(i)];
     if (m_drawers.count(t.panel)) { // a second press puts it back among the tiles
         forgetDrawer(t.panel);
         toggleFloat(i);
@@ -3324,12 +3492,13 @@ void KrellisCanvas::setDrawerOpen(const std::string &panel, bool open, bool pinn
         if (t.panel != panel) continue;
         double opacity = 1;
         const TRect from = visualRect(t.window, &opacity).value_or(floatScreen(panel).value_or(screenRect(panel)));
+        auto *window = t.window;
         d->second.open = open;
         d->second.pinned = open && pinned;
         effects->setElevatedWindow(t.window, open); // paint above the other slivers
         if (open) m_doc = krellis::raiseFloat(m_doc, panel);
         relayout(true);
-        startFlight(t.window, FlightKind::Glide, from, {}, opacity);
+        startFlight(window, FlightKind::Glide, from, {}, opacity);
         return;
     }
 }
@@ -3346,31 +3515,29 @@ void KrellisCanvas::slideOutDrawer(const std::string &panel)
 void KrellisCanvas::updateDrawerHover(const PointerMotionEvent &event)
 {
     if (m_drawers.empty() || m_session || m_resize || event.buttons != Qt::NoButton) return;
+    std::string current, target;
+    bool keep = false;
+    const auto contains = [&](const TRect &r, double pad = 0) {
+        return QRectF(r.x,r.y,r.w,r.h).adjusted(-pad,-pad,pad,pad).contains(event.position);
+    };
     for (auto &[panel, d] : m_drawers) {
-        const auto r = floatScreen(panel);
+        const auto r = floatScreen(panel), slice = drawerSlice(panel);
         if (!r) continue;
-        QRectF zone(r->x, r->y, r->w, r->h);
+        const bool edge = slice && contains(*slice);
         if (d.open) {
-            zone.adjust(-8, -8, 8, 8);
-            // An open drawer keeps its slice of the edge as well as its own frame: a drawer that is much
-            // narrower or shorter than its band would otherwise slide back the moment the pointer left the
-            // window while still on the sliver it came from (drawer-stack/drawer-tabs hover checks).
-            if (const auto slice = drawerSlice(panel)) zone = zone.united(QRectF(slice->x, slice->y, slice->w, slice->h));
-        } else if (const auto slice = drawerSlice(panel)) {
-            zone = QRectF(slice->x, slice->y, slice->w, slice->h);
-            if (const auto tab = drawerTab(panel)) zone = zone.united(QRectF(tab->x, tab->y, tab->w, tab->h));
+            current = panel;
+            keep = contains(*r,8) || edge;
+            if (d.pinned && !keep) return;
+            d.pinned = false;
+            if (slice && contains(*slice,3)) return; // small dead band at a shared edge
+        } else {
+            const auto tab = drawerTab(panel);
+            if (edge || (tab && contains(*tab))) target = panel;
         }
-        const bool want = zone.contains(event.position);
-        if (d.pinned) { // opened from the minimap: it stays until the pointer has been over it and left
-            if (want) d.pinned = false;
-            continue;
-        }
-        if (want == d.open) continue;
-        // Only one slides out at a time: one still open keeps the pointer until it leaves.
-        if (want && std::any_of(m_drawers.begin(), m_drawers.end(), [](const auto &o) { return o.second.open; })) continue;
-        setDrawerOpen(panel, want);
-        return; // relayout may have invalidated the map iteration
     }
+    if (target.empty() && keep) return;
+    if (!current.empty()) setDrawerOpen(current,false);
+    if (!target.empty()) setDrawerOpen(target,true);
 }
 
 void KrellisCanvas::toggleFloat(int i)
@@ -3378,7 +3545,7 @@ void KrellisCanvas::toggleFloat(int i)
     if (m_resize) finishResize(false);
     if (i < 0 || i >= int(m_windows.size()))
         return;
-    const Tracked &t = m_windows[size_t(i)];
+    const Tracked t = m_windows[size_t(i)];
     const auto loc = krellis::locatePanel(m_doc, t.panel);
     double opacity = 1;
     const TRect from = visualRect(t.window, &opacity).value_or(screenRect(t.panel));
@@ -3421,18 +3588,24 @@ void KrellisCanvas::simDragEnd(bool commit) { endDrag(commit); }
 
 void KrellisCanvas::beginFramingName()
 {
+    if (m_overlaysCovered) return;
+    if (m_renameId.empty() && m_nav.framings().size() >= MaxFramings) { toast(QStringLiteral("View limit reached (128)")); return; }
     m_naming = true;
     m_nameError = false;
     updateBar();
-    if (m_bar && m_bar->rootItem()) QMetaObject::invokeMethod(m_bar->rootItem(), "beginName");
+    if (m_bar && m_bar->rootItem()) {
+        QString name;
+        for (const auto &f : m_nav.framings()) if (f.id == m_renameId) name = QString::fromStdString(f.name);
+        QMetaObject::invokeMethod(m_bar->rootItem(), "beginName", Q_ARG(QVariant, name));
+    }
 }
 void KrellisCanvas::submitFramingName()
 {
     if (!m_bar || !m_bar->rootItem()) return;
     const QString name = m_bar->rootItem()->property("framingName").toString().trimmed();
     if (name.isEmpty()) { m_nameError = true; updateBar(); return; }
-    if (m_nav.saveFraming(name.toStdString())) {
-        m_naming = false;
+    if (m_renameId.empty() ? bool(m_nav.saveFraming(name.toStdString())) : m_nav.editFraming(m_renameId, name.toStdString(), false, false)) {
+        m_renameId.clear(); m_naming = false;
         m_nameError = false;
     }
     m_barSignature.clear();
@@ -3449,7 +3622,7 @@ QString KrellisCanvas::dump()
                  .arg(m_camera.target.x).arg(m_camera.target.y).arg(m_camera.target.w).arg(m_camera.target.h);
     lines << QStringLiteral("framed '%1'").arg(QString::fromStdString(m_nav.framed()));
     lines << QStringLiteral("ANIMATION profile %1 style %2 glide %3")
-        .arg(m_hyprland ? QStringLiteral("hyprland") : QStringLiteral("trellis"), m_windowAnimation).arg(m_glide);
+        .arg(m_playful ? QStringLiteral("playful") : m_hyprland ? QStringLiteral("hyprland") : QStringLiteral("trellis"), m_windowAnimation).arg(m_glide);
     for (const auto &t : m_windows) {
         const TRect s = screenRect(t.panel);
         const RectF f = t.window->frameGeometry();
@@ -3541,7 +3714,7 @@ QString KrellisCanvas::dump()
     if (m_paletteOn || m_palette) {
         lines << QStringLiteral("PALETTE %1 query '%2' selected %3 of %4 opacity %5")
                      .arg(m_paletteOn ? "shown" : "hiding", m_paletteQuery).arg(m_paletteRanked.empty() ? -1 : m_paletteSel).arg(m_paletteRanked.size()).arg(m_paletteOpacity, 0, 'f', 2);
-        const int end = std::min<int>(int(m_paletteRanked.size()), m_paletteFirst + PALETTE_ROWS);
+        const int end = std::min<int>(int(m_paletteRanked.size()), m_paletteFirst + paletteRows());
         for (int rank = m_paletteFirst; rank < end; ++rank) {
             const auto &it = m_paletteItems[m_paletteRanked[size_t(rank)]];
             lines << QStringLiteral("PROW %1%2 %3 | %4 | %5%6").arg(rank == m_paletteSel ? ">" : " ").arg(rank).arg(it.title, it.app, it.detail, it.view ? " | view" : "");

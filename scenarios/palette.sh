@@ -79,4 +79,10 @@ check "a click on a row closes it" "$(pal)" ""
 call togglePalette; sleep 0.3
 call simButton 20 780 true 0 >/dev/null; call simButton 20 780 false 0 >/dev/null; sleep 0.6
 check "a click outside closes" "$(pal)" ""
+echo "--- command search"
+call togglePalette; sleep 0.3
+call simText ">float panel"; sleep 0.3
+check "registered action appears" "$(sel | cut -d'|' -f1 | sed 's/^[0-9]* //;s/ *$//')" "Float Panel"
+key $RET; sleep 0.5
+check "command closes palette" "$(pal)" ""
 pkill -P "$$" -x alacritty

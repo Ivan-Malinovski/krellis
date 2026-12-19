@@ -29,15 +29,16 @@ Item {
     // Auto-hide: out while the pointer is over it, for a moment after it appears or is left, or while a
     // square is dragged on it. Otherwise only a slim tab shows at the screen edge.
     readonly property bool hot: hoverKey.indexOf("map:") === 0
-    readonly property bool open: shown && (pinned || hot || bandOn || peek.running || linger.running)
+    readonly property bool open: shown && (pinned || hot || preview.length > 0 || bandOn || peek.running || linger.running)
     property real slide: open ? 1 : 0
-    Behavior on slide { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+    Behavior on slide { NumberAnimation { duration: Math.round(240 * root.theme.motionScale); easing.type: Easing.OutCubic } }
     Timer { id: peek; interval: 1800 }
     Timer { id: linger; interval: 450 }
     onShownChanged: if (shown) peek.restart()
     onHotChanged: if (!hot) linger.restart()
     property rect band: Qt.rect(0, 0, 0, 0)   // the square being dragged, in stage pixels
     property bool bandOn: false
+    property var preview: []
     property var picks: []                    // tile ids the square touches
     readonly property rect cogRect: Qt.rect(card.x + cog.x, card.y + cog.y, cog.width, cog.height)
     readonly property bool settingsShown: open && settingsOpen && !helpOpen
@@ -104,7 +105,7 @@ Item {
         var kids = item.children
         for (var i = kids.length - 1; i >= 0; --i) {
             var c = kids[i]
-            if (!c.visible || c.width <= 0 || c.height <= 0) continue
+            if (!c.enabled || !c.visible || c.width <= 0 || c.height <= 0) continue
             var p = item.mapToItem(c, px, py)
             if (p.x < 0 || p.y < 0 || p.x > c.width || p.y > c.height) continue
             var r = hit(p.x, p.y, c)
@@ -118,7 +119,8 @@ Item {
     // blocks the windows behind it otherwise. It carries the help key itself so it stays open under the pointer.
     Rectangle {
         id: sheet
-        visible: root.helpOpen
+        enabled: root.helpOpen
+        visible: enabled || opacity > 0
         x: 0; y: 0
         width: parent.width - root.edge
         height: root.helpH
@@ -127,7 +129,7 @@ Item {
         border.width: 1
         border.color: Qt.alpha(theme.wash, 0.15)
         opacity: root.helpOpen ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 120 } }
+        Behavior on opacity { NumberAnimation { duration: Math.round(120 * root.theme.motionScale) } }
         property string hitKey: "map:help"
         Text { x: 12; y: 9; text: "Krellis shortcuts"; color: theme.textSoft; font.pixelSize: 12; font.bold: true }
         Column {
@@ -150,7 +152,8 @@ Item {
     // one opens the full module. The panel carries its own key so the pointer resting on it keeps the map out.
     Rectangle {
         id: settingsPanel
-        visible: root.settingsShown
+        enabled: root.settingsShown
+        visible: enabled || opacity > 0
         x: root.panelX; y: root.panelY
         width: root.cardW
         height: root.panelH
@@ -159,7 +162,7 @@ Item {
         border.width: 1
         border.color: Qt.alpha(theme.wash, 0.15)
         opacity: root.settingsShown ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 120 } }
+        Behavior on opacity { NumberAnimation { duration: Math.round(120 * root.theme.motionScale) } }
         property string hitKey: "map:settings"
         Text { x: 12; y: 9; text: "Settings"; color: theme.textSoft; font.pixelSize: 12; font.bold: true }
         Repeater {
@@ -183,7 +186,7 @@ Item {
                         y: 2; x: modelData.on ? 16 : 2
                         width: 10; height: 10; radius: 5
                         color: modelData.on ? theme.accent : theme.textSoft
-                        Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        Behavior on x { NumberAnimation { duration: Math.round(120 * root.theme.motionScale); easing.type: Easing.OutCubic } }
                     }
                 }
             }
@@ -210,8 +213,8 @@ Item {
         border.width: 1
         border.color: Qt.alpha(theme.wash, 0.15)
         opacity: root.shown ? 1 : 0
-        transform: Translate { y: root.shown ? 0 : 14; Behavior on y { NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.75, 0.2, 1, 1, 1] } } }
-        Behavior on opacity { NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.75, 0.2, 1, 1, 1] } }
+        transform: Translate { y: root.shown ? 0 : 14; Behavior on y { NumberAnimation { duration: Math.round(300 * root.theme.motionScale); easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.75, 0.2, 1, 1, 1] } } }
+        Behavior on opacity { NumberAnimation { duration: Math.round(300 * root.theme.motionScale); easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.75, 0.2, 1, 1, 1] } }
 
         Row {
             x: 12; y: 8
@@ -256,7 +259,7 @@ Item {
                 width: 10; height: 10
                 readonly property color ink: root.settingsOpen ? theme.accent : theme.textSoft
                 rotation: root.settingsOpen ? 45 : 0
-                Behavior on rotation { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                Behavior on rotation { NumberAnimation { duration: Math.round(180 * root.theme.motionScale); easing.type: Easing.OutCubic } }
                 // Four bars across the middle make eight teeth; the ring and hub sit on top.
                 Repeater {
                     model: 4
@@ -281,7 +284,7 @@ Item {
                 anchors.centerIn: parent
                 width: 10; height: 10
                 rotation: root.pinned ? 0 : 40
-                Behavior on rotation { NumberAnimation { duration: 140 } }
+                Behavior on rotation { NumberAnimation { duration: Math.round(140 * root.theme.motionScale) } }
                 readonly property color ink: root.pinned ? theme.accent : theme.textSoft
                 Rectangle { x: 3; y: 0; width: 4; height: 4; radius: 1; color: parent.ink }
                 Rectangle { x: 1; y: 4; width: 8; height: 1.5; color: parent.ink }
@@ -365,15 +368,15 @@ Item {
                     height: Math.max(1, modelData.h * stage.height - (modelData.floating ? 1.5 : 3))
                     radius: 3
                     color: modelData.vacant ? "transparent" : modelData.tint
-                    readonly property bool picked: root.bandOn && root.picks.indexOf(modelData.id) >= 0
+                    readonly property bool picked: root.bandOn ? root.picks.indexOf(modelData.id) >= 0 : root.preview.indexOf(modelData.id) >= 0
                     opacity: modelData.vacant ? 0.7 : picked ? 1 : (root.bandOn ? 0.4 : (root.hoverKey === hitKey ? 1 : (modelData.focused ? 0.95 : 0.75)))
                     border.width: modelData.urgent ? 2 : modelData.vacant ? 1 : picked ? 1.5 : (modelData.focused ? 1.5 : 0)
                     border.color: modelData.urgent ? theme.warm : modelData.vacant ? theme.textDim : theme.tileOutline
-                    Behavior on x { NumberAnimation { duration: 460; easing.type: Easing.OutQuint } }
-                    Behavior on y { NumberAnimation { duration: 460; easing.type: Easing.OutQuint } }
-                    Behavior on width { NumberAnimation { duration: 460; easing.type: Easing.OutQuint } }
-                    Behavior on height { NumberAnimation { duration: 460; easing.type: Easing.OutQuint } }
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
+                    Behavior on x { NumberAnimation { duration: Math.round(460 * root.theme.motionScale); easing.type: Easing.OutQuint } }
+                    Behavior on y { NumberAnimation { duration: Math.round(460 * root.theme.motionScale); easing.type: Easing.OutQuint } }
+                    Behavior on width { NumberAnimation { duration: Math.round(460 * root.theme.motionScale); easing.type: Easing.OutQuint } }
+                    Behavior on height { NumberAnimation { duration: Math.round(460 * root.theme.motionScale); easing.type: Easing.OutQuint } }
+                    Behavior on opacity { NumberAnimation { duration: Math.round(120 * root.theme.motionScale) } }
                     Rectangle { visible: !modelData.vacant; width: parent.width; height: Math.min(parent.height, 3.5); radius: 1.5; color: Qt.alpha(theme.wash, 0.22) }
                 }
             }

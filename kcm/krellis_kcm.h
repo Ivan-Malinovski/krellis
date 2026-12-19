@@ -46,6 +46,7 @@ class KrellisKcm : public KQuickConfigModule
     Q_PROPERTY(bool pin READ pin WRITE setPin NOTIFY settingsChanged)
     Q_PROPERTY(bool tabs READ tabs WRITE setTabs NOTIFY settingsChanged)
     Q_PROPERTY(bool glide READ glide WRITE setGlide NOTIFY settingsChanged)
+    Q_PROPERTY(QString motionPreset READ motionPreset WRITE setMotionPreset NOTIFY settingsChanged)
     Q_PROPERTY(QString animationProfile READ animationProfile WRITE setAnimationProfile NOTIFY settingsChanged)
     Q_PROPERTY(QString windowAnimation READ windowAnimation WRITE setWindowAnimation NOTIFY settingsChanged)
     Q_PROPERTY(int landMs READ landMs WRITE setLandMs NOTIFY settingsChanged)
@@ -80,6 +81,8 @@ public:
     bool pin() const { return m_current.pin; }
     bool tabs() const { return m_current.tabs; }
     bool glide() const { return m_current.glide; }
+    QString motionPreset() const { return m_current.motionPreset; }
+    void setMotionPreset(const QString &v) { edit([&] { m_current.motionPreset = v; }); }
     QString animationProfile() const { return m_current.animationProfile; }
     QString windowAnimation() const { return m_current.windowAnimation; }
     int landMs() const { return int(m_current.landMs); }

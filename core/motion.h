@@ -15,6 +15,17 @@ struct Motion {
     static constexpr double layoutMs = 460, pickupMs = 280, appearMs = 220;
 };
 
+// Durations here are wall-clock ms. Canvas animation time runs at 1 / clockScale.
+namespace PlayfulMotion {
+inline constexpr double clockScale = .725;
+inline constexpr double layoutMs = 240, appearMs = 160, landingMs = 170, drawerMs = 210;
+inline constexpr double launch = 3.82; // Hermite tangent; ~2.5% overshoot
+constexpr double ticks(double ms) { return ms / clockScale; }
+double glide(double progress);
+double pop(double progress);
+double compression(double progress);
+}
+
 double easeOutQuint(double t);
 Rect lerpRect(const Rect &a, const Rect &b, double t);
 bool sameRectEps(const Rect &a, const Rect &b, double eps = 1e-9);
@@ -64,6 +75,7 @@ public:
     bool moving() const;
     /// Returns true while still moving.
     bool step(double dt);
+    void retune(SpringFactory make);
     void finish();
     void jump(const Rect &rect);
     /// Keep the current value but drop the velocity (a gesture takes over from here).
@@ -78,7 +90,7 @@ private:
 class LayoutTween
 {
 public:
-    void begin(std::map<std::string, Rect> from, double nowMs, double durationMs = Motion::layoutMs);
+    void begin(std::map<std::string, Rect> from, double nowMs, double durationMs = Motion::layoutMs, double launchSpeed = 3);
     bool step(double nowMs, double durationMs = -1);
     void stop();
     bool active() const { return progress < 1; }
@@ -86,6 +98,7 @@ public:
 
 private:
     std::map<std::string, Rect> from;
+    double launch = 3;
     double start = 0, progress = 1, duration = Motion::layoutMs, now = 0;
     struct Sample { Rect value, velocity; double time; };
     mutable std::map<std::string, Sample> samples;

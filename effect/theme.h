@@ -13,6 +13,7 @@ namespace krellis {
 class Theme : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(double motionScale READ motionScale NOTIFY changed)
     Q_PROPERTY(QColor surface READ surface NOTIFY changed)
     Q_PROPERTY(QColor surfaceHover READ surfaceHover NOTIFY changed)
     Q_PROPERTY(QColor card READ card NOTIFY changed)
@@ -36,6 +37,12 @@ class Theme : public QObject
 public:
     explicit Theme(QObject *parent = nullptr);
 
+    double motionScale() const { return m_motionScale; }
+    void setMotionScale(double scale) {
+        if (scale == m_motionScale) return;
+        m_motionScale = scale;
+        Q_EMIT changed();
+    }
     void setFollow(bool follow);
     bool following() const { return m_follow; }
     /// Re-read kdeglobals (a no-op while not following).
@@ -72,6 +79,7 @@ private:
     ThemeTokens compute() const;
     void refresh();
 
+    double m_motionScale = 1;
     bool m_follow = false;
     ThemeTokens m_tokens = literalTokens();
     KConfigWatcher::Ptr m_watcher;

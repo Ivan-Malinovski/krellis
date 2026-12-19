@@ -1,0 +1,7 @@
+[General]
+glide=true
+motionPreset=fluid
+tabs=true
+map=false
+spawnTarget=end
+peek=0

@@ -240,4 +240,23 @@ BoundaryDragResult dragBoundary(const NodePtr &root, const LayoutMetrics &metric
     return result;
 }
 
+NodePtr balanceBoundary(const NodePtr &root, const LayoutMetrics &metrics, const std::string &splitId, int index)
+{
+    const auto split = findNode(root, splitId);
+    if (!split || split->kind != Node::Kind::Split || index < 0 || index >= int(split->children.size())-1) return root;
+    const auto entries = layoutRects(root, &metrics);
+    const auto &a = split->children[index], &b = split->children[index+1];
+    const auto &first = entries.at(a->id).rect, &second = entries.at(b->id).rect;
+    const bool x = split->axis == Axis::X;
+    const double pixels = x ? metrics.width : metrics.height;
+    const double start = x ? first.x : first.y;
+    const double end = x ? second.x + second.w : second.y + second.h;
+    if (pixels <= 0) return root;
+    const double lo = start + metrics.min(*a,split->axis)/pixels;
+    const double hi = end - metrics.min(*b,split->axis)/pixels;
+    if (lo > hi) return root;
+    const auto boundary = dragBoundary(root, metrics, splitId, index);
+    return boundary.valid ? boundary.drag.to(std::clamp((start+end)/2,lo,hi)) : root;
+}
+
 } // namespace krellis

@@ -68,6 +68,27 @@ class TestDrag : public QObject
 {
     Q_OBJECT
 private slots:
+    void swapPreservesSlotsAndTabGroups()
+    {
+        DHost h;
+        auto doc = three();
+        doc.root = replaceNode(doc.root, "C", makePanel("C", {"c", "d"}, "d"));
+        h.load(doc);
+        DragSession d(h, "A", "", {100, 300});
+        d.move({500, 300}, 0);
+        d.tick(200); // even after a regular dock preview collapsed the source
+        d.setSwap(true);
+        d.move({850, 300}, 220);
+        d.tick(420);
+        QVERIFY(d.target());
+        QCOMPARE(d.target()->kind, DropTarget::Kind::Swap);
+        const auto out = d.end(true, 450);
+        QCOMPARE(out.next.root->weights, doc.root->weights);
+        QCOMPARE(out.next.root->children[0], doc.root->children[2]);
+        QCOMPARE(out.next.root->children[1], doc.root->children[1]);
+        QCOMPARE(out.next.root->children[2], doc.root->children[0]);
+    }
+
     void bodyHalfHysteresisAndSlotContinuity()
     {
         DHost h;

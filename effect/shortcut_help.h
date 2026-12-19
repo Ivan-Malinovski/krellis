@@ -1,4 +1,4 @@
-// The keyboard-only cheat sheet behind the which-key hint: which registered shortcuts to list, how to word them and
+// The interactive cheat sheet behind the which-key hint: which registered shortcuts to list, how to word them and
 // where to group them. The chords themselves come from KGlobalAccel at show time, so a rebound key shows as bound.
 #pragma once
 
@@ -7,7 +7,7 @@ namespace krellis {
 struct HelpRow {
     const char *id;       // the QAction object name in registerShortcuts()
     const char *label;
-    bool arrows = false;  // one of four directional actions: the chord is shown with "Arrows" as its last key
+    bool arrows = false;  // one of four directional actions: expand into individual clickable rows
 };
 
 struct HelpGroup {
@@ -39,6 +39,7 @@ inline constexpr HelpRow kHelpArrange[] = {
     {"KrellisSplitTab", "Split tab out"},
     {"KrellisFlip", "Flip split"},
     {"KrellisStash", "Stash in edge drawer"},
+    {"KrellisDock", "Toggle dock"},
     {"KrellisHide", "Hide to dock"},
     {"KrellisClose", "Close"},
     {"KrellisUndo", "Undo layout edit"},

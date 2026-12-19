@@ -2,7 +2,7 @@
 
 An infinite-canvas tiling desktop for KDE Plasma 6 on Wayland, written as a KWin effect.
 
-Your windows live in a tiled layout on a canvas much bigger than the screen. A camera looks at part of it, zooming and panning (with spring motion if you turn on `glide`). You can focus on one window, zoom out to see them all on a minimap, drag windows around to re-dock them, and still float anything you like on top.
+Your windows live in a tiled layout on a canvas much bigger than the screen. A camera looks at part of it, zooming and panning with spring motion by default. You can focus on one window, zoom out to see them all on a minimap, drag windows around to re-dock them, and still float anything you like on top.
 
 Krellis is a port of the "desktop" demo of [DanFessler/trellis](https://github.com/DanFessler/trellis) to KWin (see [Credits](#credits)). The name is KDE + Trellis.
 
@@ -16,9 +16,9 @@ The aim is to stay mouse-first without giving up keyboard friendliness or floati
 
 ## Features
 
-- **Tiled layout on an infinite canvas.** Windows dock into rows and columns; a camera zooms and pans over them, with spring physics when `glide` is on. One canvas per monitor.
+- **Tiled layout on an infinite canvas.** Windows dock into rows and columns; a camera zooms and pans over them, with spring physics in the default Playful preset. One canvas per monitor.
 - **Drag to re-dock.** Drop on the left, right, top or bottom of a window to split just that tile in half. Drop in the gap between tiles to share space across their row or column, or on a screen edge to dock there. The title strip accepts tabs. Shift-drag a title bar to float it, or shake the window (a quick back-and-forth) while dragging.
-- **Motion and depth.** Drag shadows, accent outlines, moving drop highlights and brief landing/undo feedback animate independently of `glide`, without continuously resizing apps. Small tiles gain app icons and title labels as you zoom out, with boundaries for saved views. Optional layout glides preserve momentum; `flyTo` adds shallow camera arcs. For heavy apps, keep `glide` off: repeated client resizing during glides can make dragging and rearranging stutter. With `glide=false`, `landMs=0` also makes decoration feedback immediate.
+- **Motion and depth.** Playful, the default, gives the camera a spring and windows a slight overshoot. Applications resize directly to their destination while Krellis animates their contents. Choose Instant to skip transitions or Custom to tune the individual settings. Small tiles gain app icons and title labels as you zoom out, with boundaries for saved views.
 - **Floating windows.** Float any window, or switch to floating-first mode where new windows float and only edge and corner drops tile. Floats snap to screen edges and corners.
 - **Keyboard movement and focus.** Move the focused tile through the layout with Meta+arrows (or Meta+A/S/D/F), focus neighbours with Meta+Ctrl+arrows, resize with the arrow keys. A tile at the edge of a monitor moves on to the next monitor.
 - **Quick jump.** Meta+/ opens a palette: type part of a window title, app or saved view and go straight there.
@@ -115,7 +115,7 @@ Krellis registers its shortcuts as KDE global shortcuts, so you can change any o
 | Meta+Ctrl + arrows | Focus the tile in that direction |
 | Meta+Ctrl+R | Resize with the arrow keys |
 | Meta + `[` / `]` | Previous / next panel |
-| Meta + `/` | Quick jump: search windows and saved views, Return to go there |
+| Meta + `/` | Quick Jump: search windows and saved views, or type `>` to search commands and shortcuts. Return runs the selection |
 | Meta+Alt + Up / Down | Overview / step out |
 | Meta+Alt + Left / Right | Back / forward through camera history |
 | Meta+Shift+Return | Maximize panel |
@@ -153,8 +153,18 @@ Moving a panel: it behaves as if you dropped it in the middle of the neighbour. 
 | Scroll on the gap between two tiles | Zoom to the tile on its right/lower side (Shift: left/upper); works on any window, including ones with their own title bar |
 | Ctrl+Alt + drag | Pan |
 | Meta + drag | Zoom to a rectangle |
+| Meta+Shift + drag | Frame exactly the tiles touched; Escape cancels |
+| Middle-drag on minimap tiles | Pan at the current zoom; Escape restores the original position |
+| Ctrl while dragging a tiled window | Swap with another tile, including its whole tab group; release Ctrl for normal docking |
+| Middle-click / Shift+middle-click a divider | Flip the split / balance just the two neighbours, respecting minimum sizes |
 | Drag a square on the minimap | Zoom to the tiles it touches |
 | Shift + drag a title bar | Float the window (inverts the mode) |
+
+### Saved views and layouts
+
+Use **+** on the bar to name a camera view (up to 128 per output). Shift-click to rename, Ctrl-click to update it from the current framing, Alt-click to cycle its colour, or drag it onto another view to reorder. Hover to highlight its tiles on the enabled minimap. A half circle marks a partially restored view. Use **…** to cycle through overflow pages. The first nine positions have optional bindings under KDE Shortcuts → Krellis → Saved View.
+
+For reusable **window arrangements**, open Quick Jump and run `> Save Layout 1` or `> Load Layout 1` (slots 1–3). Saving replaces that slot for all outputs. Loading starts a new layout history and uses the same matching as login restore: it rearranges open windows, does not launch apps, and skips ambiguous app ID / role pairs. Tab order and selection are saved; missing tabs are skipped. Older single-window snapshots still load. The slot files live beside `session.json` in the Krellis state directory.
 
 ## Configuration
 
@@ -170,8 +180,9 @@ Use the settings module (System Settings → Window Management → Krellis, or t
 | `shakeFloat` | `true` | Shaking a window by its title bar while dragging floats it (tiling-first mode; with `floatFirst` a drag floats already) |
 | `map` | `true` | Minimap available |
 | `mapPinned` | `false` | Keep the minimap out instead of sliding it off the edge |
-| `glide` | `false` | Spring camera and animated layout changes. Off, windows go straight to their new rectangles and play a short move-and-scale (`landMs`, default 200 ms) |
-| `animationProfile` | `trellis` | `hyprland` selects window animations based on Hyprland 0.54's preset, with destination-only app resizing. It overrides `glide`, `landMs` and `flyTo`; the camera moves directly |
+| `motionPreset` | `playful` | `custom` uses individual settings. `instant` suppresses transitions; `snappy` and `fluid` enable fast or smooth glides. `playful` uses a springy camera, slight overshoot, 240 ms layouts, 160 ms pop-ins, 170 ms elastic drops and 210 ms drawers. It scales buffers instead of requesting intermediate client sizes during layout glides. |
+| `glide` | `false` | Custom only: spring camera and animated layout changes. Off, windows go straight to their new rectangles and play a short move-and-scale (`landMs`, default 200 ms) |
+| `animationProfile` | `trellis` | Custom only: `hyprland` selects window animations based on Hyprland 0.54's preset, with destination-only app resizing. It overrides `glide`, `landMs` and `flyTo`; the camera moves directly |
 | `windowAnimation` | `popin` | Hyprland opening/closing style: `popin` (87%), `slide` (nearest output edge), or `gnomed` (vertical collapse) |
 | `scratchpad` | `false` | The scratch layer and its shortcuts |
 | `urgent` | `true` | Mark windows that ask for attention, list them first in the palette, and register Meta+U |
@@ -179,14 +190,16 @@ Use the settings module (System Settings → Window Management → Krellis, or t
 | `tabs` | `true` | Tabbed tiles: tab strips, the tab shortcuts, and dropping a window on a tile's title bar tabs it; dropping on its body splits it |
 | `followTheme` | `true` | Overlays use the Plasma colour scheme and accent |
 | `toasts` | `true` | Brief labels on toggles, undo and redo |
-| `flyTo` | `false` | Distant camera jumps follow a continuous, shallow zoom arc (needs `glide`) |
-| `whichKey` | `true` | Holding Meta+Alt shows the cheat sheet (`whichKeyDelayMs`, default 400) |
+| `flyTo` | `false` | Distant camera jumps follow a continuous, shallow zoom arc (requires an animated camera) |
+| `whichKey` | `true` | Holding Meta+Alt shows the cheat sheet (`whichKeyDelayMs`, default 400). Click a row to run it or the heading to search commands |
 | `tileMinWidth`, `tileMinHeight` | `1` | Pixel minimum of a tile for apps without a rule |
 | `iconBelow` | `0` | Tiles narrower than this show an icon instead of the live window; 0 keeps windows live at any size |
 | `loneWidth` | `0` | A window alone on the canvas takes this percent of the screen, centred, instead of filling it (0 or 100 = full size). A second window brings the usual split back. Set it to `70` to keep a browser readable on an ultrawide, or override it per app with the rule key of the same name (`-1` follows this setting, `0` is full size) |
 | `loneLongAxis` | `true` | Take that share along the screen's longer side: the window gets fewer columns on a wide output and fewer rows on one used on its side, so a portrait monitor gets a full-width window rather than a narrow strip. `false` always takes the share out of the width |
 
-Choose **Animation profile → Hyprland** in the settings module to try the new window animations. It works with `glide=false`: applications receive their destination size once, and their available contents are scaled while the painted window moves. Geometry and opacity have independent curves and durations. A slow client can still visibly change its contents when its new buffer arrives; this is not a guarantee of identical rendering or frame pacing to Hyprland. Workspace transitions, animated Hyprland borders/shadows, and newer spring presets are not included. See [the animation reference and limits](docs/hyprland-animations.md).
+New installations and **Defaults** use **Playful**. Upgrading keeps your chosen preset. If your configuration predates presets and specifies `glide`, `landMs`, `animationProfile` or `windowAnimation`, Krellis uses **Custom** to preserve those settings. To switch, choose **Motion preset → Playful** in the settings module.
+
+Choose **Motion preset → Custom**, then **Animation profile → Hyprland** to try the Hyprland animations. It works with `glide=false`: applications receive their destination size once, and their available contents are scaled while the painted window moves. Geometry and opacity have independent curves and durations. A slow client can still visibly change its contents when its new buffer arrives; this is not a guarantee of identical rendering or frame pacing to Hyprland. Workspace transitions, animated Hyprland borders/shadows, and newer spring presets are not included. See [the animation reference and limits](docs/hyprland-animations.md).
 
 Animations update the canvas for the output being rendered, and ordinary animation repaints target that output. Cross-monitor flights repaint both sides until landing. The Hyprland profile skips native geometry scans while only the painted rectangle is animating; changing a destination, moving the camera, or changing a drag preview still refreshes client geometry.
 

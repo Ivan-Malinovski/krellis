@@ -105,6 +105,8 @@ public:
 
     // Saved framings (NAV-14: blank names are rejected).
     std::optional<Framing> saveFraming(const std::string &name);
+    bool editFraming(const std::string &id, const std::string &name = {}, bool update = false, bool tint = false);
+    bool moveFraming(const std::string &id, const std::string &to);
     void goFraming(const std::string &id);
     void removeFraming(const std::string &id);
     const std::vector<Framing> &framings() const { return m_framings; }

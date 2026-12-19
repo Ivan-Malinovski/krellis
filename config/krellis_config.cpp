@@ -62,6 +62,15 @@ Settings load(const QString &file)
     s.map = c.value(QStringLiteral("map"), s.map).toBool();
     s.mapPinned = c.value(QStringLiteral("mapPinned"), s.mapPinned).toBool();
     s.glide = c.value(QStringLiteral("glide"), s.glide).toBool();
+    const auto preset = c.value(QStringLiteral("motionPreset")).toString();
+    if (QStringList{"custom", "instant", "snappy", "fluid", "playful"}.contains(preset)) {
+        s.motionPreset = preset;
+    } else if (!c.contains(QStringLiteral("motionPreset")) &&
+               (c.contains(QStringLiteral("glide")) || c.contains(QStringLiteral("landMs")) ||
+                c.contains(QStringLiteral("animationProfile")) || c.contains(QStringLiteral("windowAnimation")))) {
+        // Pre-preset configurations: keep honouring individual motion settings on upgrade.
+        s.motionPreset = QStringLiteral("custom");
+    }
     if (c.value(QStringLiteral("animationProfile")).toString() == QLatin1String("hyprland"))
         s.animationProfile = QStringLiteral("hyprland");
     const QString style = c.value(QStringLiteral("windowAnimation")).toString();
@@ -99,6 +108,7 @@ bool save(const Settings &s, const QString &file)
     c.setValue(QStringLiteral("map"), s.map);
     c.setValue(QStringLiteral("mapPinned"), s.mapPinned);
     c.setValue(QStringLiteral("glide"), s.glide);
+    c.setValue(QStringLiteral("motionPreset"), s.motionPreset);
     c.setValue(QStringLiteral("animationProfile"), s.animationProfile);
     c.setValue(QStringLiteral("windowAnimation"), s.windowAnimation);
     c.setValue(QStringLiteral("scratchpad"), s.scratchpad);

@@ -27,9 +27,10 @@ call simMotion 1275 100 >/dev/null; sleep 1.0
 drawer p4; drawer p3
 check "upper drawer open" "$(drawer p4 | grep -c ' open ')" 1
 check "lower drawer closed" "$(drawer p3 | grep -c ' closed ')" 1
-echo "--- while it is open the other sliver does not take over"
+echo "--- a single motion hands off to the other sliver"
 call simMotion 1275 700 >/dev/null; sleep 0.6
-check "still the upper one" "$(drawer p4 | grep -c ' open ')" 1
+check "upper retreats on handoff" "$(drawer p4 | grep -c ' closed ')" 1
+check "lower opens on the same event" "$(drawer p3 | grep -c ' open ')" 1
 echo "--- leave, then hover the lower sliver"
 call simMotion 300 300 >/dev/null; sleep 0.12
 $KRELLIS_ROOT/tools/shot stack-closing >/dev/null

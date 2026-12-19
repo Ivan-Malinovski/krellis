@@ -5,12 +5,15 @@ import QtQuick
 Item {
     required property QtObject theme
     id: root
+    property string hovered: ""
+    property string pressed: ""
     property var strips: []   // [{x, y, w, h, tabs: [{title, selected}], width (of one tab)}]
     Repeater {
-        model: root.strips
+        model: root.strips.length
         Item {
             id: strip
-            required property var modelData
+            required property int index
+            readonly property var modelData: root.strips[index] || ({x:0,y:0,w:0,h:0,width:0,tabs:[]})
             x: modelData.x; y: modelData.y; width: modelData.w; height: modelData.h
             Rectangle {
                 anchors.fill: parent
@@ -19,14 +22,20 @@ Item {
                 border.width: 1
             }
             Repeater {
-                model: strip.modelData.tabs
+                model: strip.modelData.tabs.length
                 Rectangle {
                     id: tab
-                    required property var modelData
+                    readonly property var modelData: strip.modelData.tabs[index] || ({view:"",title:"",selected:false})
                     required property int index
-                    x: index * strip.modelData.width; y: 0
+                    x: index * strip.modelData.width
                     width: strip.modelData.width; height: strip.height
-                    color: modelData.selected ? root.theme.accentStrong : "transparent"
+                    readonly property bool down: modelData.view !== "" && modelData.view === root.pressed
+                    scale: down ? 0.95 : 1
+                    y: down && root.hovered !== modelData.view ? -3 : 0
+                    color: down ? root.theme.well : root.hovered === modelData.view ? root.theme.wellHover : modelData.selected ? root.theme.accentStrong : "transparent"
+                    Behavior on color { ColorAnimation { duration: Math.round(90 * root.theme.motionScale) } }
+                    Behavior on scale { NumberAnimation { duration: Math.round(65 * root.theme.motionScale) } }
+                    Behavior on y { NumberAnimation { duration: Math.round(100 * root.theme.motionScale) } }
                     border.color: modelData.selected ? root.theme.accent : root.theme.cardBorder
                     border.width: 1
                     Text {
@@ -38,6 +47,15 @@ Item {
                         elide: Text.ElideRight
                     }
                 }
+            }
+            Rectangle {
+                readonly property int active: strip.modelData.tabs.findIndex(t => t.selected)
+                visible: active >= 0
+                x: Math.max(0, active) * strip.modelData.width
+                width: strip.modelData.width; height: 3; radius: 1.5
+                anchors.bottom: parent.bottom
+                color: root.theme.accent
+                Behavior on x { NumberAnimation { duration: Math.round(165 * root.theme.motionScale); easing.type: Easing.OutCubic } }
             }
         }
     }
